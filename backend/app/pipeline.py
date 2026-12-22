@@ -1,0 +1,83 @@
+from sqlalchemy import select
+from .db import Listing, Job, Preferences, Audit
+from .schemas import Settings, ListingInput, now
+from .policy import geography, valuation, maximum_offer, economics, assess_risk
+from .providers import identify, SimulationPricing
+
+
+def settings(db, lock=False):
+    stmt = select(Preferences).where(Preferences.id == 1)
+    if lock:
+        stmt = stmt.with_for_update()
+    pref = db.scalar(stmt)
+    return Settings.model_validate(pref.data) if pref else Settings()
+
+
+def ingest(db, incoming: ListingInput):
+    listing = db.scalar(select(Listing).where(Listing.provider == incoming.provider,
+                                               Listing.external_id == incoming.external_id).with_for_update())
+    data = incoming.model_dump(mode="json")
+    if listing and listing.data == data:
+        return listing
+    if listing:
+        if listing.data["asking"] != incoming.asking:
+            listing.history = listing.history + [{"asking": incoming.asking, "at": now().isoformat()}]
+        listing.data = data
+        listing.revision += 1
+        listing.result = {}
+        listing.status = "queued"
+    else:
+        listing = Listing(provider=incoming.provider, external_id=incoming.external_id, data=data,
+                          history=[{"asking": incoming.asking, "at": now().isoformat()}])
+        db.add(listing)
+    db.flush()
+    db.add(Job(listing_id=listing.id, revision=listing.revision))
+    db.flush()
+    return listing
+
+
+def evaluate(db, listing, evidence=None):
+    prefs = settings(db)
+    data = ListingInput.model_validate(listing.data)
+    distance, geo = geography(data, prefs)
+    result = {"distance": distance, "geography": geo}
+    listing.status = "rejected"
+    listing.result = result
+    if geo != "verified" or not data.available or data.asking < prefs.minimum_asking:
+        return
+    if not any(k.casefold() in (data.title + " " + data.description).casefold() for k in prefs.keywords):
+        return
+    identification = identify(db, data)
+    result["identification"] = identification.model_dump(mode="json")
+    listing.status = "review"
+    if not identification.complete or any(c.confidence < .8 for c in identification.cards):
+        listing.result = dict(result)
+        return
+    if data.provider == "simulation":
+        evidence = [sale for c in identification.cards for sale in SimulationPricing().prices(c)]
+    market = valuation(identification.cards, evidence or [])
+    result["valuation"] = market
+    risk = assess_risk(data, identification.cards)
+    result["risk"] = risk
+    if market:
+        value = market["market_value"]
+        cap = maximum_offer(value, data.asking, distance, prefs)
+        result["maximum_offer"] = cap
+        result["economics"] = economics(value, cap, distance, prefs)
+        if data.asking < value * .25:
+            risk["score"] = max(.6, risk["score"])
+            risk["reasons"].append("unusually low asking price")
+        if cap > 0 and market["confidence"] >= prefs.minimum_confidence and risk["score"] <= prefs.maximum_risk and value < prefs.manual_verification_value:
+            listing.status = "eligible"
+            result["score"] = round(result["economics"]["profit"] * market["confidence"] / (1+distance) * (1-risk["score"]), 2)
+    listing.result = dict(result)
+
+
+def process(db, job):
+    listing = db.get(Listing, job.listing_id)
+    if not listing or listing.revision != job.revision:
+        job.status = "superseded"
+        return
+    evaluate(db, listing)
+    job.status = "done"
+    db.add(Audit(action="listing_evaluated", data={"listing_id": listing.id, "status": listing.status}))
