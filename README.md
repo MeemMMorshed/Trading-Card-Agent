@@ -19,7 +19,7 @@ See [architecture and external research](docs/architecture.md) for source links,
 
 ## Configuration
 
-Adjust coordinates, maximum radius, keyword list, financial limits and mode from Settings. The initial coordinates represent central Toronto for simulation and should be replaced with your actual search center. All amounts are CAD. Set `SIMULATION=false` for manual intake only. Optional token and chat ID enable Telegram opportunity alerts. The dashboard uses HTTP Basic authentication. MCP exposes read-only database evidence via `python -m app.tools` from the backend environment.
+Adjust coordinates, maximum radius, keyword list, financial limits and mode from Settings. The initial coordinates represent central Toronto for simulation and should be replaced with your actual search center. All amounts are CAD. Set `SIMULATION=false` for manual intake only. Optional token and private chat ID enable Telegram opportunity and conversation alerts, with approval and rejection callbacks for simulated messages. The dashboard uses HTTP Basic authentication. MCP exposes read-only database evidence via `python -m app.tools` from the backend environment.
 
 ## Development and tests
 
@@ -36,4 +36,4 @@ In another terminal, `cd frontend && npm install && npm run dev`. The local back
 
 ## Outstanding live functionality
 
-The implementation deliberately blocks live outbound messaging without an authorized integration. Automated notification retrieval, address/postal-code geocoding, production pricing feed adapters, Telegram callback approvals, comprehensive risk analysis, automatic purchase fulfillment, and granular LLM-cost tracking require additional work or credentials. The included simulation and deterministic safeguards are a foundation for these integrations. Do not use sample valuations for real purchases.
+The implementation deliberately blocks live outbound messaging without an authorized integration. Automated notification retrieval, address/postal-code geocoding, production pricing feed adapters, comprehensive risk analysis, automatic purchase fulfillment, and granular LLM-cost tracking require additional work or credentials. The included simulation and deterministic safeguards are a foundation for these integrations. Do not use sample valuations for real purchases.

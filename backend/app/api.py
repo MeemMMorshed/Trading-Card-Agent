@@ -10,6 +10,7 @@ from .schemas import Settings, ListingInput, SellerEvent, Comparable
 from .pipeline import settings, ingest, process, evaluate
 from .providers import SimulationProvider
 from .negotiation import start, approve, seller_event, purchase
+from .telegram import conversation_notification
 
 
 @asynccontextmanager
@@ -112,7 +113,11 @@ def conversations(db=Depends(transact)):
 
 @app.post("/api/listings/{id}/negotiate", dependencies=[Depends(auth)])
 def negotiate(id:int,db=Depends(transact)):
-    return start(db,row(db,Listing,id))
+    listing = row(db,Listing,id)
+    conversation = start(db,listing)
+    if settings(db).notifications:
+        conversation_notification(conversation,listing)
+    return conversation
 
 
 @app.post("/api/conversations/{id}/approve", dependencies=[Depends(auth)])
@@ -126,6 +131,8 @@ def approve_message(id:int,db=Depends(transact)):
 def seller(id:int,event:SellerEvent,db=Depends(transact)):
     conversation = row(db,Conversation,id)
     seller_event(db,conversation,event)
+    if settings(db).notifications:
+        conversation_notification(conversation,row(db,Listing,conversation.listing_id))
     return conversation
 
 

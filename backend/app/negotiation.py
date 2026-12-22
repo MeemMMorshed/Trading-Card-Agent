@@ -1,5 +1,6 @@
 from datetime import timedelta
 from typing import TypedDict
+from uuid import uuid4
 from sqlalchemy import select, func
 from langgraph.graph import StateGraph, START, END
 from openai import OpenAI
@@ -108,7 +109,7 @@ def propose(db, conversation):
                 raise ValueError("Invalid offer")
         message = (f"Hi! Would you consider ${offer:.2f} CAD? Purchase and pickup require my buyer's confirmation."
                    if offer is not None else "Could you share clear front and back photos, including the collector number and condition?")
-        state["pending"] = {"message":message,"offer":offer,"reason":decision.reason}
+        state["pending"] = {"id":uuid4().hex,"message":message,"offer":offer,"reason":decision.reason}
         state["maximum_offer"] = cap
         conversation.reserved = cap
         conversation.status = "proposed"
