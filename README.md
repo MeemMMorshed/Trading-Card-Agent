@@ -5,7 +5,7 @@ A single-agent Pokémon card sourcing workspace with a persistent listing pipeli
 ## Start locally
 
 1. Copy `.env.example` to `.env`. Set a strong unique dashboard password and PostgreSQL password; update the database URL to match.
-2. Run `docker compose up --build -d`.
+2. Run `docker compose up --build -d` (or `docker-compose up --build -d` if using standalone Compose).
 3. Open http://localhost:8080 and enter the dashboard username/password when prompted.
 4. Select **Load sample listings**, open an eligible listing and start a negotiation. Approve a proposal, simulate a counteroffer or acceptance, and confirm a purchase record.
 
@@ -13,7 +13,7 @@ The dashboard binds to loopback. For remote access use a private VPN or authenti
 
 ## Integration status
 
-Simulation works independently of Facebook. Marketplace imports accept operator-supplied normalized JSON from manual or notification sources. No automated Facebook access or outbound personal Marketplace messaging has been verified; live proposals must be copied manually. No payment or pickup action is performed by this application.
+Simulation works independently of Facebook. Marketplace imports accept operator-supplied normalized JSON from manual or notification sources. No automated Facebook access or outbound personal Marketplace messaging has been verified; live proposals must be copied manually and can be recorded with the manual-send confirmation. Operator-supplied comparable completed sales can be submitted to the authenticated `POST /api/listings/{id}/evidence` endpoint. No payment or pickup action is performed by this application.
 
 See [architecture and external research](docs/architecture.md) for source links, credentials, data restrictions and estimated costs. The live identification service uses an OpenAI-compatible multimodal endpoint and Pokémon TCG catalog verification. Live negotiation remains gated because verified completed-sale data is required. The simulator provides clearly labeled fictitious comparable sales. PriceCharting, direct TCGplayer and eBay sold-history access require authorized credentials or restricted access and are not enabled.
 

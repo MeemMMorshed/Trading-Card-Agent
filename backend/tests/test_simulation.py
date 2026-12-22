@@ -104,3 +104,40 @@ def test_duplicate_seller_event(db):
     seller_event(db,c,e)
     assert c.state["pending"]==pending
     assert c.state["events"]==["repeat"]
+
+
+def test_processing_can_resume_after_rollback(db, monkeypatch):
+    from app import pipeline
+    item = ingest(db, SimulationProvider().discover()[0])
+    job = db.scalar(select(Job).where(Job.listing_id==item.id))
+    original = pipeline.identify
+    def fail(*args):
+        raise RuntimeError("provider unavailable")
+    monkeypatch.setattr(pipeline, "identify", fail)
+    with pytest.raises(RuntimeError):
+        with db.begin_nested():
+            process(db,job)
+    assert job.status=="queued"
+    monkeypatch.setattr(pipeline,"identify",original)
+    process(db,job)
+    assert job.status=="done"
+    assert item.status=="eligible"
+
+
+def test_uncertain_identity_blocks_negotiation(db, monkeypatch):
+    from app import pipeline
+    from app.schemas import Identification
+    monkeypatch.setattr(pipeline, "identify", lambda *args: Identification(cards=[], complete=False))
+    item = listing(db)
+    assert item.status=="review"
+    with pytest.raises(ValueError):
+        start(db,item)
+
+
+def test_pricing_outage_blocks_negotiation(db, monkeypatch):
+    from app.providers import SimulationPricing
+    monkeypatch.setattr(SimulationPricing,"prices",lambda self,card: [])
+    item = listing(db)
+    assert item.status=="review"
+    with pytest.raises(ValueError):
+        start(db,item)
