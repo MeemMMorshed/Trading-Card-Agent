@@ -31,3 +31,7 @@ A listing has a provider-scoped ID, immutable discovery time, versioned price hi
 Credentials: dashboard password, PostgreSQL password, LLM API key/base URL/model, optional Pokémon TCG API key, Telegram bot token/chat ID. No Facebook credential is required for simulation/manual intake.
 
 Operator decisions before production: precise search center, actual spending limits, pricing access/license, hosting, notification chat and authorized seller messaging access. Default simulation uses a fictional location around Toronto, approval mode, CAD and minimum asking price $100. Estimated VPS $10–30 CAD/month, model usage variable (e.g. 300 image requests at $0.02–0.10 each = $6–30 CAD/month), plus any paid data plan and taxes. These are planning assumptions, not provider quotes.
+
+## Marketplace connectors
+
+SerpApi and Reduck adapters are optional and default to disabled. The worker reserves quota before discovery and the messaging worker persists a delivery claim before sending. The existing policy layer checks geographic and financial eligibility before each approved delivery. See [connector setup and limitations](marketplace-connectors.md).
