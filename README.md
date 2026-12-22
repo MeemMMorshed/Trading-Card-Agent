@@ -1,4 +1,4 @@
-# CardScout
+# Trading Card Agent
 
 A single-agent Pokémon card sourcing workspace with a persistent listing pipeline, conservative CAD valuations, independent seller conversations and a simulation environment. Initial asking price filter: **$100 CAD**. Approval mode and a 10 km straight-line radius are the defaults.
 
