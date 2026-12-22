@@ -69,6 +69,8 @@ def enforce(db, conversation, price=0):
     listing = db.get(Listing, conversation.listing_id)
     data = ListingInput.model_validate(listing.data)
     distance, geo = geography(data, prefs)
+    if (listing.provider == "simulation" and not config.simulation):
+        raise ValueError("Simulation disabled")
     if prefs.emergency_stop or prefs.mode == "monitoring" or geo != "verified" or listing.status != "eligible":
         raise ValueError("Policy blocks negotiation")
     if conversation.status in {"ended", "paused", "purchased", "manual"}:
@@ -85,6 +87,10 @@ def enforce(db, conversation, price=0):
 
 def propose(db, conversation):
     cap = enforce(db, conversation)
+    if len(conversation.state.get("offers", [])) >= 5:
+        conversation.status = "review"
+        conversation.reserved = 0
+        return
     state = dict(conversation.state)
     listing = db.get(Listing, conversation.listing_id)
     decision = Decision.model_validate(agent.invoke({"history":state["history"], "cap":cap,
@@ -125,15 +131,17 @@ def start(db, listing):
     return conversation
 
 
-def approve(db, conversation):
+def approve(db, conversation, manual_confirmation=False):
     state = dict(conversation.state)
     if conversation.status != "proposed" or not state.get("pending"):
         raise ValueError("No pending message")
     pending = state["pending"]
     enforce(db, conversation, pending["offer"] or 0)
     listing = db.get(Listing, conversation.listing_id)
-    if listing.provider != "simulation":
-        raise ValueError("No authorized live messaging integration; manually copy the proposal")
+    if listing.provider != "simulation" and not manual_confirmation:
+        raise ValueError("No authorized live messaging integration; manually copy the proposal and confirm it was sent")
+    if manual_confirmation and listing.provider == "simulation":
+        raise ValueError("Manual confirmation is for live listings")
     state["history"] = state["history"] + [{"role":"assistant","message":pending["message"]}]
     if pending["offer"] is not None:
         state["current_offer"] = pending["offer"]
@@ -141,7 +149,7 @@ def approve(db, conversation):
     state["pending"] = None
     conversation.state = state
     conversation.status = "awaiting_seller"
-    db.add(Audit(action="simulated_message_sent", data={"conversation_id":conversation.id, "message":pending["message"]}))
+    db.add(Audit(action="manual_message_confirmed" if manual_confirmation else "simulated_message_sent", data={"conversation_id":conversation.id, "message":pending["message"]}))
 
 
 def seller_event(db, conversation, event: SellerEvent):

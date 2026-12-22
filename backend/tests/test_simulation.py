@@ -77,3 +77,30 @@ def test_budget(db):
     process(db, db.scalar(select(Job).where(Job.listing_id==other.id)))
     with pytest.raises(ValueError):
         start(db,other)
+
+
+def test_monthly_budget(db):
+    c = start(db,listing(db))
+    db.get(Preferences,1).data = Settings(daily_limit=1000,monthly_limit=c.reserved).model_dump()
+    other = ingest(db,SimulationProvider().discover()[1])
+    process(db,db.scalar(select(Job).where(Job.listing_id==other.id)))
+    with pytest.raises(ValueError):
+        start(db,other)
+
+
+def test_stale_listing_revalidation(db):
+    c = start(db,listing(db))
+    db.get(Preferences,1).data = Settings(latitude=0,longitude=0).model_dump()
+    with pytest.raises(ValueError):
+        approve(db,c)
+
+
+def test_duplicate_seller_event(db):
+    c = start(db,listing(db))
+    approve(db,c)
+    e = SellerEvent(event_id="repeat",message="Can you go higher?",asking=180)
+    seller_event(db,c,e)
+    pending = c.state["pending"]
+    seller_event(db,c,e)
+    assert c.state["pending"]==pending
+    assert c.state["events"]==["repeat"]

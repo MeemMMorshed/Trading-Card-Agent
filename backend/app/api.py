@@ -1,8 +1,9 @@
 from contextlib import asynccontextmanager
 import secrets
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from sqlalchemy import select
+from pydantic import BaseModel, Field
 from .db import Base, engine, Session, Preferences, Listing, Job, Conversation, Purchase
 from .config import config
 from .schemas import Settings, ListingInput, SellerEvent, Comparable
@@ -24,7 +25,9 @@ app = FastAPI(title="Card sourcing", lifespan=lifespan)
 basic = HTTPBasic()
 
 
-def auth(credentials: HTTPBasicCredentials = Depends(basic)):
+def auth(request: Request, credentials: HTTPBasicCredentials = Depends(basic)):
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Cross-site write blocked")
     if not (secrets.compare_digest(credentials.username.encode(), config.dashboard_user.encode()) and
             secrets.compare_digest(credentials.password.encode(), config.dashboard_password.encode())):
         raise HTTPException(401, "Invalid credentials", headers={"WWW-Authenticate":"Basic"})
@@ -122,8 +125,6 @@ def approve_message(id:int,db=Depends(transact)):
 @app.post("/api/conversations/{id}/seller", dependencies=[Depends(auth)])
 def seller(id:int,event:SellerEvent,db=Depends(transact)):
     conversation = row(db,Conversation,id)
-    if row(db, Listing, conversation.listing_id).provider != "simulation":
-        raise ValueError("Live seller event integration is unavailable")
     seller_event(db,conversation,event)
     return conversation
 
@@ -132,7 +133,9 @@ def seller(id:int,event:SellerEvent,db=Depends(transact)):
 def control(id:int,action:str,db=Depends(transact)):
     settings(db,lock=True)
     conversation = row(db,Conversation,id)
-    if action=="purchase":
+    if action=="manual-sent":
+        approve(db,conversation,manual_confirmation=True)
+    elif action=="purchase":
         purchase(db,conversation)
     elif action in {"paused","ended","manual","review"}:
         conversation.status = action
@@ -145,3 +148,15 @@ def control(id:int,action:str,db=Depends(transact)):
 @app.get("/api/inventory", dependencies=[Depends(auth)])
 def inventory(db=Depends(transact)):
     return db.scalars(select(Purchase)).all()
+
+class ResaleUpdate(BaseModel):
+    resale: float = Field(ge=0)
+    expenses: float = Field(ge=0)
+
+
+@app.patch("/api/inventory/{id}", dependencies=[Depends(auth)])
+def record_resale(id: int, value: ResaleUpdate, db=Depends(transact)):
+    item = row(db, Purchase, id)
+    item.resale = value.resale
+    item.expenses = value.expenses
+    return item
