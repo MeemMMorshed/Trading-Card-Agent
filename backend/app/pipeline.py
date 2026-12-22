@@ -17,6 +17,14 @@ def ingest(db, incoming: ListingInput):
     listing = db.scalar(select(Listing).where(Listing.provider == incoming.provider,
                                                Listing.external_id == incoming.external_id).with_for_update())
     data = incoming.model_dump(mode="json")
+    if listing and incoming.provider == "serpapi":
+        # Preserve operator-verified location while the provider's location and seller stay the same.
+        if (listing.data.get("location_label") == incoming.location_label
+                and listing.data.get("seller_reference") == incoming.seller_reference):
+            for field in ("latitude", "longitude", "uncertainty_km"):
+                data[field] = listing.data.get(field)
+            if not data["description"]:
+                data["description"] = listing.data.get("description", "")
     if listing and listing.data == data:
         return listing
     if listing:
@@ -44,6 +52,8 @@ def evaluate(db, listing, evidence=None):
     listing.status = "rejected"
     listing.result = result
     if geo != "verified" or not data.available or data.asking < prefs.minimum_asking:
+        if geo in {"unknown_location", "uncertain_boundary"} and data.provider == "serpapi":
+            listing.status = "review"
         return
     if not any(k.casefold() in (data.title + " " + data.description).casefold() for k in prefs.keywords):
         return

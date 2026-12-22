@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,6 +15,25 @@ class Config(BaseSettings):
     pokemon_api_key: str = ""
     telegram_token: str = ""
     telegram_chat_id: str = ""
+    serpapi_api_key: str = ""
+    serpapi_authorization_reference: str = ""
+    serpapi_monthly_limit: int = Field(250, ge=0)
+    serpapi_poll_seconds: int = Field(10800, ge=300)
+    serpapi_no_cache: bool = False
+    reduck_api_key: str = ""
+    reduck_authorization_reference: str = ""
+    reduck_device_id: str = ""
+    reduck_run_limit: int = Field(100, ge=0)
+
+    @property
+    def serpapi_ready(self):
+        return bool(not self.simulation and self.serpapi_api_key and
+                    self.serpapi_authorization_reference and self.serpapi_monthly_limit)
+
+    @property
+    def reduck_ready(self):
+        return bool(not self.simulation and self.reduck_api_key and
+                    self.reduck_authorization_reference and self.reduck_device_id and self.reduck_run_limit)
 
 
 config = Config()

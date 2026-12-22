@@ -59,7 +59,7 @@ class Identification(BaseModel):
 
 
 class ListingInput(BaseModel):
-    provider: Literal["manual", "notification", "simulation"] = "manual"
+    provider: Literal["manual", "notification", "simulation", "serpapi"] = "manual"
     external_id: str = Field(min_length=1, max_length=200)
     title: str
     description: str = ""
@@ -67,6 +67,7 @@ class ListingInput(BaseModel):
     images: list[HttpUrl] = []
     url: HttpUrl | None = None
     seller_reference: str = ""
+    location_label: str = ""
     latitude: float | None = Field(None, ge=-90, le=90)
     longitude: float | None = Field(None, ge=-180, le=180)
     uncertainty_km: float | None = Field(None, ge=0)

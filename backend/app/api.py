@@ -7,9 +7,10 @@ from pydantic import BaseModel, Field
 from .db import Base, engine, Session, Preferences, Listing, Job, Conversation, Purchase
 from .config import config
 from .schemas import Settings, ListingInput, SellerEvent, Comparable
+from .marketplace import usage
 from .pipeline import settings, ingest, process, evaluate
 from .providers import SimulationProvider
-from .negotiation import start, approve, seller_event, purchase
+from .negotiation import start, approve, seller_event, purchase, record_sent
 from .telegram import conversation_notification
 
 
@@ -53,7 +54,7 @@ def row(db, cls, id):
 def health():
     with Session() as db:
         db.execute(select(1))
-    return {"status":"ok","simulation":config.simulation}
+    return {"status":"ok","simulation":config.simulation, "serpapi_ready":config.serpapi_ready, "reduck_ready":config.reduck_ready}
 
 
 @app.get("/api/settings", dependencies=[Depends(auth)])
@@ -77,8 +78,8 @@ def listings(db=Depends(transact)):
 
 @app.post("/api/listings", dependencies=[Depends(auth)])
 def import_listing(value: ListingInput, db=Depends(transact)):
-    if value.provider=="simulation":
-        raise ValueError("Use the simulation endpoint")
+    if value.provider in {"simulation", "serpapi"}:
+        raise ValueError("Provider-managed listing; use the appropriate connector")
     listing = ingest(db,value)
     return {"id":listing.id,"status":listing.status}
 
@@ -93,6 +94,40 @@ def simulate(db=Depends(transact)):
     for job in db.scalars(select(Job).where(Job.status=="queued")).all():
         process(db,job)
     return {"status":"ok"}
+
+
+class LocationVerification(BaseModel):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    uncertainty_km: float = Field(ge=0)
+    description: str | None = None
+
+
+@app.post("/api/listings/{id}/verify-location", dependencies=[Depends(auth)])
+def verify_location(id: int, value: LocationVerification, db=Depends(transact)):
+    settings(db, lock=True)
+    listing = row(db, Listing, id)
+    if listing.provider != "serpapi":
+        raise ValueError("Location verification applies to SerpApi listings")
+    changes = value.model_dump(exclude_none=True)
+    data = ListingInput.model_validate({**listing.data, **changes})
+    listing.data = data.model_dump(mode="json")
+    listing.revision += 1
+    listing.status = "queued"
+    listing.result = {}
+    db.add(Job(listing_id=listing.id, revision=listing.revision))
+    return listing
+
+
+@app.get("/api/integrations", dependencies=[Depends(auth)])
+def integrations(db=Depends(transact)):
+    return {"serpapi": {"ready":config.serpapi_ready,
+                        "requests":usage(db,"serpapi_search"),
+                        "limit":config.serpapi_monthly_limit,
+                        "interval_seconds":max(settings(db).poll_seconds,config.serpapi_poll_seconds)},
+            "reduck":{"ready":config.reduck_ready,
+                      "runs":usage(db,"reduck_submission",monthly=False),
+                      "limit":config.reduck_run_limit}}
 
 
 @app.post("/api/listings/{id}/evidence", dependencies=[Depends(auth)])
@@ -120,10 +155,14 @@ def negotiate(id:int,db=Depends(transact)):
     return conversation
 
 
+class Approval(BaseModel):
+    pending_id: str
+
+
 @app.post("/api/conversations/{id}/approve", dependencies=[Depends(auth)])
-def approve_message(id:int,db=Depends(transact)):
+def approve_message(id:int, value:Approval | None = None,db=Depends(transact)):
     conversation = row(db,Conversation,id)
-    approve(db,conversation)
+    approve(db,conversation,pending_id=value.pending_id if value else None)
     return conversation
 
 
@@ -140,6 +179,15 @@ def seller(id:int,event:SellerEvent,db=Depends(transact)):
 def control(id:int,action:str,db=Depends(transact)):
     settings(db,lock=True)
     conversation = row(db,Conversation,id)
+    if conversation.status in {"sending","send_pending","delivery_unknown"}:
+        if action == "reconcile-sent" and conversation.status != "send_pending":
+            record_sent(db, conversation, "reduck_delivery_manually_confirmed")
+            return conversation
+        if action == "reconcile-ended" and conversation.status != "send_pending":
+            conversation.status = "ended"
+            conversation.reserved = 0
+            return conversation
+        raise ValueError("Delivery needs reconciliation; check the Reduck run and Messenger manually")
     if action=="manual-sent":
         approve(db,conversation,manual_confirmation=True)
     elif action=="purchase":

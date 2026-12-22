@@ -10,6 +10,7 @@ from .db import Listing, Conversation, Purchase, Audit
 from .pipeline import settings
 from .policy import geography, maximum_offer
 from .schemas import ListingInput, SellerEvent, now
+from .marketplace import listing_id_from_url, usage
 
 
 class Decision(BaseModel):
@@ -132,17 +133,9 @@ def start(db, listing):
     return conversation
 
 
-def approve(db, conversation, manual_confirmation=False):
+def record_sent(db, conversation, action):
     state = dict(conversation.state)
-    if conversation.status != "proposed" or not state.get("pending"):
-        raise ValueError("No pending message")
     pending = state["pending"]
-    enforce(db, conversation, pending["offer"] or 0)
-    listing = db.get(Listing, conversation.listing_id)
-    if listing.provider != "simulation" and not manual_confirmation:
-        raise ValueError("No authorized live messaging integration; manually copy the proposal and confirm it was sent")
-    if manual_confirmation and listing.provider == "simulation":
-        raise ValueError("Manual confirmation is for live listings")
     state["history"] = state["history"] + [{"role":"assistant","message":pending["message"]}]
     if pending["offer"] is not None:
         state["current_offer"] = pending["offer"]
@@ -150,7 +143,38 @@ def approve(db, conversation, manual_confirmation=False):
     state["pending"] = None
     conversation.state = state
     conversation.status = "awaiting_seller"
-    db.add(Audit(action="manual_message_confirmed" if manual_confirmation else "simulated_message_sent", data={"conversation_id":conversation.id, "message":pending["message"]}))
+    db.add(Audit(action=action, data={"conversation_id":conversation.id,
+        "message":pending["message"], "pending_id":pending.get("id")}))
+
+
+def approve(db, conversation, manual_confirmation=False, pending_id=None):
+    settings(db, lock=True)
+    db.flush()
+    db.refresh(conversation)
+    state = dict(conversation.state)
+    if conversation.status != "proposed" or not state.get("pending"):
+        raise ValueError("No pending message")
+    pending = state["pending"]
+    if pending_id is not None and pending.get("id") != pending_id:
+        raise ValueError("Proposal changed; refresh before approving")
+    enforce(db, conversation, pending["offer"] or 0)
+    listing = db.get(Listing, conversation.listing_id)
+    if manual_confirmation and listing.provider == "simulation":
+        raise ValueError("Manual confirmation is for live listings")
+    if listing.provider != "simulation" and not manual_confirmation:
+        if not config.reduck_ready or not listing_id_from_url(listing.data.get("url")):
+            raise ValueError("Reduck is unavailable; manually copy the proposal and confirm it was sent")
+        if pending_id != pending.get("id"):
+            raise ValueError("Specific proposal approval required")
+        if conversation.state.get("history"):
+            raise ValueError("Reduck's Marketplace script opens the initial listing message box; record follow-ups manually")
+        if usage(db, "reduck_submission", monthly=False) >= config.reduck_run_limit:
+            raise ValueError("Reduck free run limit reached")
+        conversation.status = "send_queued"
+        conversation.state = {**state, "delivery": {"pending_id":pending_id,
+                              "listing_revision":listing.revision, "status":"queued"}}
+        return
+    record_sent(db, conversation, "manual_message_confirmed" if manual_confirmation else "simulated_message_sent")
 
 
 def seller_event(db, conversation, event: SellerEvent):
