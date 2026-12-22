@@ -5,8 +5,8 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from sqlalchemy import select
 from .db import Base, engine, Session, Preferences, Listing, Job, Conversation, Purchase
 from .config import config
-from .schemas import Settings, ListingInput, SellerEvent
-from .pipeline import settings, ingest, process
+from .schemas import Settings, ListingInput, SellerEvent, Comparable
+from .pipeline import settings, ingest, process, evaluate
 from .providers import SimulationProvider
 from .negotiation import start, approve, seller_event, purchase
 
@@ -91,6 +91,17 @@ def simulate(db=Depends(transact)):
     return {"status":"ok"}
 
 
+@app.post("/api/listings/{id}/evidence", dependencies=[Depends(auth)])
+def add_evidence(id:int, evidence:list[Comparable], db=Depends(transact)):
+    listing = row(db, Listing, id)
+    if listing.provider == "simulation":
+        raise ValueError("Simulation evidence is fixed")
+    if any(sale.source.casefold() == "simulation" for sale in evidence):
+        raise ValueError("Simulation evidence is not valid for live listings")
+    evaluate(db, listing, evidence)
+    return listing
+
+
 @app.get("/api/conversations", dependencies=[Depends(auth)])
 def conversations(db=Depends(transact)):
     return db.scalars(select(Conversation)).all()
@@ -111,6 +122,8 @@ def approve_message(id:int,db=Depends(transact)):
 @app.post("/api/conversations/{id}/seller", dependencies=[Depends(auth)])
 def seller(id:int,event:SellerEvent,db=Depends(transact)):
     conversation = row(db,Conversation,id)
+    if row(db, Listing, conversation.listing_id).provider != "simulation":
+        raise ValueError("Live seller event integration is unavailable")
     seller_event(db,conversation,event)
     return conversation
 

@@ -5,6 +5,9 @@ from .config import config
 from .db import Session, Job
 from .pipeline import ingest, process, settings
 from .providers import SimulationProvider
+from .telegram import notify
+from .db import Listing
+from .negotiation import start, approve
 
 logger = logging.getLogger(__name__)
 celery = Celery("cards", broker=config.redis_url, backend=config.redis_url)
@@ -42,6 +45,15 @@ def run(self, job_id):
             job = db.scalar(select(Job).where(Job.id==job_id).with_for_update(skip_locked=True))
             if job and job.status=="queued":
                 process(db, job)
+                listing = db.get(Listing, job.listing_id)
+                prefs = settings(db)
+                if listing.status == "eligible" and job.status == "done":
+                    if prefs.notifications:
+                        notify(f"Eligible listing: {listing.data['title']} | cap CAD {listing.result['maximum_offer']:.2f}")
+                    if prefs.mode == "autonomous" and not prefs.emergency_stop and listing.provider == "simulation":
+                        conversation = start(db, listing)
+                        if conversation.status == "proposed":
+                            approve(db, conversation)
     except Exception as exc:
         logger.exception("Listing processing failure job=%s", job_id)
         with Session.begin() as db:

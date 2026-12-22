@@ -1,0 +1,39 @@
+# CardScout
+
+A single-agent Pokémon card sourcing workspace with a persistent listing pipeline, conservative CAD valuations, independent seller conversations and a simulation environment. Initial asking price filter: **$100 CAD**. Approval mode and a 10 km straight-line radius are the defaults.
+
+## Start locally
+
+1. Copy `.env.example` to `.env`. Set a strong unique dashboard password and PostgreSQL password; update the database URL to match.
+2. Run `docker compose up --build -d`.
+3. Open http://localhost:8080 and enter the dashboard username/password when prompted.
+4. Select **Load sample listings**, open an eligible listing and start a negotiation. Approve a proposal, simulate a counteroffer or acceptance, and confirm a purchase record.
+
+The dashboard binds to loopback. For remote access use a private VPN or authenticated HTTPS reverse proxy. Never expose the development credentials or an unencrypted HTTP dashboard over the internet. Keep the database and worker networks private. Back up the PostgreSQL volume. Containers restart automatically, and queued jobs are recovered by the scheduled scan.
+
+## Integration status
+
+Simulation works independently of Facebook. Marketplace imports accept operator-supplied normalized JSON from manual or notification sources. No automated Facebook access or outbound personal Marketplace messaging has been verified; live proposals must be copied manually. No payment or pickup action is performed by this application.
+
+See [architecture and external research](docs/architecture.md) for source links, credentials, data restrictions and estimated costs. The live identification service uses an OpenAI-compatible multimodal endpoint and Pokémon TCG catalog verification. Live negotiation remains gated because verified completed-sale data is required. The simulator provides clearly labeled fictitious comparable sales. PriceCharting, direct TCGplayer and eBay sold-history access require authorized credentials or restricted access and are not enabled.
+
+## Configuration
+
+Adjust coordinates, maximum radius, keyword list, financial limits and mode from Settings. The initial coordinates represent central Toronto for simulation and should be replaced with your actual search center. All amounts are CAD. Set `SIMULATION=false` for manual intake only. Optional token and chat ID enable Telegram opportunity alerts. The dashboard uses HTTP Basic authentication. MCP exposes read-only database evidence via `python -m app.tools` from the backend environment.
+
+## Development and tests
+
+```sh
+cd backend
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m pytest
+uvicorn app.api:app --reload
+```
+
+In another terminal, `cd frontend && npm install && npm run dev`. The local backend defaults to SQLite for development; deployed operation uses PostgreSQL and Redis. To apply the initial database migration run `cd backend && alembic upgrade head` with the correct database environment. The API also initializes the initial schema for a fresh local installation.
+
+## Outstanding live functionality
+
+The implementation deliberately blocks live outbound messaging without an authorized integration. Automated notification retrieval, address/postal-code geocoding, production pricing feed adapters, Telegram callback approvals, comprehensive risk analysis, automatic purchase fulfillment, and granular LLM-cost tracking require additional work or credentials. The included simulation and deterministic safeguards are a foundation for these integrations. Do not use sample valuations for real purchases.
