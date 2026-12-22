@@ -2,7 +2,7 @@ from sqlalchemy import select
 from .db import Listing, Job, Preferences, Audit
 from .schemas import Settings, ListingInput, now
 from .policy import geography, valuation, maximum_offer, economics, assess_risk
-from .providers import identify, SimulationPricing
+from .providers import identify, SimulationPricing, PokemonCatalogPricing
 
 
 def settings(db, lock=False):
@@ -55,6 +55,13 @@ def evaluate(db, listing, evidence=None):
         return
     if data.provider == "simulation":
         evidence = [sale for c in identification.cards for sale in SimulationPricing().prices(c)]
+    elif evidence is None:
+        import httpx
+        try:
+            evidence = [sale for card in identification.cards for sale in PokemonCatalogPricing().prices(card)]
+        except (httpx.HTTPError, ValueError, KeyError):
+            evidence = []
+    result["pricing_evidence"] = [sale.model_dump(mode="json") for sale in (evidence or [])]
     market = valuation(identification.cards, evidence or [])
     result["valuation"] = market
     risk = assess_risk(data, identification.cards)

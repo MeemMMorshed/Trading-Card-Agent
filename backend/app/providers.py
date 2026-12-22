@@ -76,3 +76,45 @@ def identify(db, listing):
             card.confidence = 0
     db.add(Cache(key=key, data=identified.model_dump(mode="json")))
     return identified
+
+
+class PokemonCatalogPricing:
+    """Catalog aggregate price hints for operator review."""
+    def prices(self, card):
+        from datetime import datetime, timezone
+        if card.product_type != "raw" or card.language.casefold() != "english":
+            return []
+        headers = {"X-Api-Key": config.pokemon_api_key} if config.pokemon_api_key else {}
+        response = httpx.get("https://api.pokemontcg.io/v2/cards/" + card.catalog_id,
+                             headers=headers, timeout=15)
+        response.raise_for_status()
+        data = response.json()["data"]
+        if (data["name"].casefold(), data["number"], data["set"]["name"].casefold()) != (
+                card.name.casefold(), card.collector_number, card.set_name.casefold()):
+            return []
+        tcg = data.get("tcgplayer", {})
+        variants = {"holo": "holofoil", "reverse holo": "reverseHolofoil", "normal": "normal"}
+        variant = variants.get(card.variant.casefold())
+        if card.edition.casefold() not in {"unlimited", "standard"} or not variant:
+            return []
+        amount = tcg.get("prices", {}).get(variant, {}).get("market")
+        if not amount or not tcg.get("updatedAt"):
+            return []
+        date = datetime.strptime(tcg["updatedAt"], "%Y/%m/%d").replace(tzinfo=timezone.utc)
+        if now() - date > timedelta(days=14):
+            return []
+        rate = usd_to_cad()
+        return [Comparable(card=card, amount_cad=round(amount*rate, 2),
+                           source="Pokemon TCG API / TCGplayer aggregate",
+                           url=tcg.get("url"), sold_at=date, kind="aggregate")]
+
+
+def usd_to_cad():
+    from datetime import date
+    response = httpx.get("https://www.bankofcanada.ca/valet/observations/FXUSDCAD/json",
+                         params={"recent": 1}, timeout=15)
+    response.raise_for_status()
+    observation = response.json()["observations"][-1]
+    if (date.today() - date.fromisoformat(observation["d"])).days > 7:
+        raise ValueError("Stale exchange rate")
+    return float(observation["FXUSDCAD"]["v"])
