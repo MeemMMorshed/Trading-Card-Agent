@@ -35,6 +35,12 @@ Obtain and retain the applicable authorization before enabling either connector.
 
 [Reduck SDK/REST API](https://docs.reduck.ai/sdk/) · [OpenAPI specification](https://reduck.ai/api/openapi.json) · [Message seller script](https://reduck.ai/explore/scripts/reduck/facebook.com/message_marketplace_seller) · [Reduck pricing](https://reduck.ai/pricing)
 
+## Free alert intake
+
+Use **Listings → Import a Marketplace alert** while live connector access is pending. Paste the direct Marketplace item URL and enter its title and current CAD asking price. Add the reported city, description and photo URLs when available. Reimporting the same alert updates the existing notification listing and records an asking-price change. Open the listing to independently verify its coordinates and location uncertainty before evaluation can proceed.
+
+Alert intake uses the information you supply and requires no SerpApi or Reduck credentials. Facebook links are stored as references. The app does not fetch Marketplace pages during import.
+
 ## Free operation
 
 SerpApi currently advertises 250 monthly free searches. A 31-day month at one query per three hours is 248 attempts, before excluding failures/cache hits. A five-minute scan of a single keyword would require up to 8,928 searches in a 31-day month. Multiple keywords or pagination multiply that cost.
