@@ -171,3 +171,47 @@ def test_pending_run_poll_never_resubmits(monkeypatch,provider_keys,session_fact
     delivery.check_pending(cid)
     with session_factory() as db:
         assert db.get(Conversation,cid).status=="awaiting_seller"
+
+
+def test_alert_reimport_retains_verification_and_updates_price(session_factory):
+    from app.api import MarketplaceAlert, LocationVerification, import_marketplace_alert, verify_location
+
+    with session_factory.begin() as db:
+        alert = MarketplaceAlert(
+            url="https://m.facebook.com/marketplace/item/5432/?ref=notification",
+            title="Pokémon cards", asking=150, location_label="Toronto, ON",
+        )
+        imported = import_marketplace_alert(alert, db)
+        item = db.get(Listing, imported["id"])
+        assert item.data["url"] == "https://www.facebook.com/marketplace/item/5432/"
+        evaluate(db, item)
+        assert item.status == "review"
+        assert item.result["geography"] == "unknown_location"
+
+        verify_location(item.id, LocationVerification(
+            latitude=43.65, longitude=-79.38, uncertainty_km=1, description="Verified description",
+        ), db)
+        revision = item.revision
+        assert import_marketplace_alert(alert, db)["id"] == item.id
+        assert item.revision == revision
+
+        price_drop = alert.model_copy(update={"asking":125, "location_label":""})
+        import_marketplace_alert(price_drop, db)
+        assert item.data["latitude"] == 43.65
+        assert item.data["description"] == "Verified description"
+        assert [event["asking"] for event in item.history] == [150, 125]
+
+        relocated = alert.model_copy(update={"location_label":"Hamilton, ON"})
+        import_marketplace_alert(relocated, db)
+        assert item.data["latitude"] is None
+
+
+def test_alert_requires_direct_marketplace_item_link(session_factory):
+    from app.api import MarketplaceAlert, import_marketplace_alert
+
+    with session_factory.begin() as db:
+        with pytest.raises(ValueError, match="direct Facebook Marketplace"):
+            import_marketplace_alert(MarketplaceAlert(
+                url="https://example.com/marketplace/item/5432/",
+                title="Pokémon cards", asking=150,
+            ), db)

@@ -3,11 +3,12 @@ import secrets
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from sqlalchemy import select
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, HttpUrl, StringConstraints
+from typing import Annotated
 from .db import Base, engine, Session, Preferences, Listing, Job, Conversation, Purchase
 from .config import config
 from .schemas import Settings, ListingInput, SellerEvent, Comparable
-from .marketplace import usage
+from .marketplace import listing_id_from_url, usage
 from .pipeline import settings, ingest, process, evaluate
 from .providers import SimulationProvider
 from .negotiation import start, approve, seller_event, purchase, record_sent
@@ -84,6 +85,41 @@ def import_listing(value: ListingInput, db=Depends(transact)):
     return {"id":listing.id,"status":listing.status}
 
 
+class MarketplaceAlert(BaseModel):
+    url: HttpUrl
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
+    asking: float = Field(ge=0, allow_inf_nan=False)
+    location_label: str = Field("", max_length=250)
+    description: str = Field("", max_length=10000)
+    images: list[HttpUrl] = Field(default_factory=list, max_length=10)
+
+
+@app.post("/api/listings/marketplace-alert", dependencies=[Depends(auth)])
+def import_marketplace_alert(alert: MarketplaceAlert, db=Depends(transact)):
+    external_id = listing_id_from_url(alert.url)
+    if not external_id or len(external_id) > 200:
+        raise ValueError("Use the direct Facebook Marketplace item URL")
+    settings(db, lock=True)
+    existing = db.scalar(select(Listing).where(
+        Listing.provider.in_(["serpapi", "notification"]), Listing.external_id == external_id
+    ).order_by(Listing.id))
+    if existing and existing.provider == "serpapi":
+        return {"id":existing.id, "status":existing.status}
+    data = alert.model_dump(exclude={"url"})
+    data["location_label"] = alert.location_label.strip()
+    # A repeated alert often omits optional details already provided by the operator.
+    if existing:
+        for field in ("location_label", "description", "images"):
+            if not data[field]:
+                data[field] = existing.data.get(field, data[field])
+        data["seller_reference"] = existing.data.get("seller_reference", "")
+    listing = ingest(db, ListingInput(
+        **data, provider="notification", external_id=external_id,
+        url=f"https://www.facebook.com/marketplace/item/{external_id}/",
+    ))
+    return {"id":listing.id, "status":listing.status}
+
+
 @app.post("/api/simulation", dependencies=[Depends(auth)])
 def simulate(db=Depends(transact)):
     if not config.simulation:
@@ -107,8 +143,8 @@ class LocationVerification(BaseModel):
 def verify_location(id: int, value: LocationVerification, db=Depends(transact)):
     settings(db, lock=True)
     listing = row(db, Listing, id)
-    if listing.provider != "serpapi":
-        raise ValueError("Location verification applies to SerpApi listings")
+    if listing.provider not in {"serpapi", "notification"}:
+        raise ValueError("Location verification applies to imported alerts and SerpApi listings")
     changes = value.model_dump(exclude_none=True)
     data = ListingInput.model_validate({**listing.data, **changes})
     listing.data = data.model_dump(mode="json")
