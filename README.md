@@ -17,6 +17,12 @@ Simulation works independently of Facebook. Use **Listings → Import a Marketpl
 
 See [architecture and external research](docs/architecture.md) for source links, credentials, data restrictions and estimated costs. The live identification service uses an OpenAI-compatible multimodal endpoint and Pokémon TCG catalog verification. The catalog pricing provider retrieves review-only TCGplayer aggregate values and converts USD using Bank of Canada exchange rates. Live negotiation requires operator-supplied verified completed-sale evidence. The simulator provides clearly labeled fictitious comparable sales. PriceCharting, direct TCGplayer and eBay sold-history access require authorized credentials or restricted access and are not enabled.
 
+## Manual card review
+
+For a single raw or graded card, open a geographically verified listing and expand **Verify a single card and enter sales**. Check the catalog ID, edition, finish and condition yourself. Enter at least three distinct completed sales with source URLs, dates and CAD amounts. Confirm that the listing and the sales match. The application uses the existing 90-day sales window, outlier filter, conservative valuation and deal rules. It treats your confirmation as operator evidence. The server checks the submitted fields and does not independently verify the linked sales.
+
+This workflow works without an LLM key. Eligible listings can generate an initial offer at 82% of the permitted maximum when no model is configured. Copy the draft into Messenger yourself and confirm the send in the dashboard. Operator-reviewed listings require manual sending. Without a model, subsequent counteroffers require manual review. The application retains the evidence for price-only changes and checks for stale sales before negotiation.
+
 ## Configuration
 
 Adjust coordinates, maximum radius, keyword list, financial limits and mode from Settings. The initial coordinates represent central Toronto for simulation and should be replaced with your actual search center. All amounts are CAD. Set `SIMULATION=false` for manual intake and configured live connectors. Optional token and private chat ID enable Telegram opportunity and conversation alerts, with approval and rejection callbacks for simulated messages. The dashboard uses HTTP Basic authentication. MCP exposes read-only database evidence via `python -m app.tools` from the backend environment.
