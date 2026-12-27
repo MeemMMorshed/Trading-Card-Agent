@@ -9,7 +9,7 @@ from .config import config
 from .db import Listing, Conversation, Purchase, Audit
 from .pipeline import settings
 from .policy import geography, maximum_offer
-from .schemas import ListingInput, SellerEvent, now
+from .schemas import ListingInput, SellerEvent, now, Comparable
 from .marketplace import listing_id_from_url, usage
 
 
@@ -78,6 +78,13 @@ def enforce(db, conversation, price=0):
     if conversation.status in {"ended", "paused", "purchased", "manual"}:
         raise ValueError("Conversation is inactive")
     market = listing.result["valuation"]
+    if listing.result.get("manual_review"):
+        from .policy import valuation
+        from .schemas import Identification
+        cards = Identification.model_validate(listing.result["identification"]).cards
+        sales = [Comparable.model_validate(sale) for sale in listing.result["pricing_evidence"]]
+        if valuation(cards, sales) != market or data.asking < prefs.minimum_asking:
+            raise ValueError("Review current completed sales and asking price")
     if market["confidence"] < prefs.minimum_confidence or listing.result["risk"]["score"] > prefs.maximum_risk or market["market_value"] >= prefs.manual_verification_value:
         raise ValueError("Manual verification required")
     cap = maximum_offer(market["market_value"], min(data.asking, conversation.state.get("asking", data.asking)), distance, prefs)
@@ -95,9 +102,12 @@ def propose(db, conversation):
         return
     state = dict(conversation.state)
     listing = db.get(Listing, conversation.listing_id)
-    decision = Decision.model_validate(agent.invoke({"history":state["history"], "cap":cap,
-        "asking":state["asking"], "previous":state.get("current_offer",0),
-        "simulation":listing.provider=="simulation", "decision":{}})["decision"])
+    if listing.result.get("manual_review") and not config.llm_api_key and not state["history"]:
+        decision = Decision(action="offer", offer=round(cap * .82, 2), reason="Suggested opening offer at 82% of the permitted maximum")
+    else:
+        decision = Decision.model_validate(agent.invoke({"history":state["history"], "cap":cap,
+            "asking":state["asking"], "previous":state.get("current_offer",0),
+            "simulation":listing.provider=="simulation", "decision":{}})["decision"])
     if decision.action in {"end","escalate"}:
         conversation.status = "ended" if decision.action == "end" else "review"
         conversation.reserved = 0
@@ -162,6 +172,8 @@ def approve(db, conversation, manual_confirmation=False, pending_id=None):
     if manual_confirmation and listing.provider == "simulation":
         raise ValueError("Manual confirmation is for live listings")
     if listing.provider != "simulation" and not manual_confirmation:
+        if listing.result.get("manual_review"):
+            raise ValueError("Operator-reviewed listings require manual sending")
         if not config.reduck_ready or not listing_id_from_url(listing.data.get("url")):
             raise ValueError("Reduck is unavailable; manually copy the proposal and confirm it was sent")
         if pending_id != pending.get("id"):

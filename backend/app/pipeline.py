@@ -1,6 +1,6 @@
 from sqlalchemy import select
 from .db import Listing, Job, Preferences, Audit
-from .schemas import Settings, ListingInput, now
+from .schemas import Settings, ListingInput, now, Identification, Comparable
 from .policy import geography, valuation, maximum_offer, economics, assess_risk
 from .providers import identify, SimulationPricing, PokemonCatalogPricing
 
@@ -30,9 +30,11 @@ def ingest(db, incoming: ListingInput):
     if listing:
         if listing.data["asking"] != incoming.asking:
             listing.history = listing.history + [{"asking": incoming.asking, "at": now().isoformat()}]
+        price_only = {**listing.data, "asking": incoming.asking} == data
         listing.data = data
         listing.revision += 1
-        listing.result = {}
+        if not price_only or not listing.result.get("manual_review"):
+            listing.result = {}
         listing.status = "queued"
     else:
         listing = Listing(provider=incoming.provider, external_id=incoming.external_id, data=data,
@@ -44,10 +46,15 @@ def ingest(db, incoming: ListingInput):
     return listing
 
 
-def evaluate(db, listing, evidence=None):
+def evaluate(db, listing, evidence=None, manual_identity=None):
     prefs = settings(db)
     data = ListingInput.model_validate(listing.data)
     distance, geo = geography(data, prefs)
+    previous = listing.result or {}
+    if previous.get("manual_review") and manual_identity is None:
+        manual_identity = Identification.model_validate(previous["identification"])
+        if evidence is None:
+            evidence = [Comparable.model_validate(sale) for sale in previous["pricing_evidence"]]
     result = {"distance": distance, "geography": geo}
     listing.status = "rejected"
     listing.result = result
@@ -59,7 +66,9 @@ def evaluate(db, listing, evidence=None):
         return
     if not any(k.casefold() in (data.title + " " + data.description).casefold() for k in prefs.keywords):
         return
-    identification = identify(db, data)
+    identification = manual_identity or identify(db, data)
+    if manual_identity:
+        result["manual_review"] = True
     result["identification"] = identification.model_dump(mode="json")
     listing.status = "review"
     if not identification.complete or any(c.confidence < .8 for c in identification.cards):
@@ -93,7 +102,7 @@ def evaluate(db, listing, evidence=None):
 
 
 def process(db, job):
-    listing = db.get(Listing, job.listing_id)
+    listing = db.scalar(select(Listing).where(Listing.id == job.listing_id).with_for_update())
     if not listing or listing.revision != job.revision:
         job.status = "superseded"
         return

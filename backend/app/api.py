@@ -9,6 +9,8 @@ from .db import Base, engine, Session, Preferences, Listing, Job, Conversation, 
 from .config import config
 from .schemas import Settings, ListingInput, SellerEvent, Comparable
 from .marketplace import listing_id_from_url, usage
+from .review import ManualReview
+from .db import Audit
 from .pipeline import settings, ingest, process, evaluate
 from .providers import SimulationProvider
 from .negotiation import start, approve, seller_event, purchase, record_sent
@@ -164,6 +166,26 @@ def integrations(db=Depends(transact)):
             "reduck":{"ready":config.reduck_ready,
                       "runs":usage(db,"reduck_submission",monthly=False),
                       "limit":config.reduck_run_limit}}
+
+
+@app.post("/api/listings/{id}/manual-review", dependencies=[Depends(auth)])
+def manual_review(id: int, value: ManualReview, db=Depends(transact)):
+    settings(db, lock=True)
+    listing = db.scalar(select(Listing).where(Listing.id == id).with_for_update())
+    if not listing:
+        raise HTTPException(404, "Listing not found")
+    if listing.provider == "simulation" or listing.revision != value.revision:
+        raise ValueError("Use a current, non-simulated listing")
+    if listing.result.get("geography") != "verified":
+        raise ValueError("Verify listing location first")
+    identity, sales = value.evidence()
+    evaluate(db, listing, sales, manual_identity=identity)
+    if not listing.result.get("valuation"):
+        raise ValueError("Check location, price and keywords. Three matching sales within 90 days must remain after outlier filtering.")
+    listing.revision += 1
+    db.add(Audit(action="manual_review", data={"listing_id": id, "revision": listing.revision,
+                                                "sources": [str(s.url) for s in sales]}))
+    return listing
 
 
 @app.post("/api/listings/{id}/evidence", dependencies=[Depends(auth)])

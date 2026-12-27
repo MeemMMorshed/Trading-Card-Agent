@@ -215,3 +215,57 @@ def test_alert_requires_direct_marketplace_item_link(session_factory):
                 url="https://example.com/marketplace/item/5432/",
                 title="Pokémon cards", asking=150,
             ), db)
+
+
+def test_operator_review_without_llm(monkeypatch, session_factory):
+    from app.api import manual_review
+    from app.review import ManualReview
+    from app.negotiation import start
+    from app.schemas import now
+    from app.pipeline import process
+    from app.db import Job
+
+    monkeypatch.setattr(config, "llm_api_key", "")
+    with session_factory.begin() as db:
+        data = marketplace.normalize_serpapi(result()).model_copy(update={
+            "latitude":43.65, "longitude":-79.38, "uncertainty_km":1})
+        listing = ingest(db, data)
+        evaluate(db, listing)
+        assert listing.status == "review"
+        review = ManualReview(
+            revision=listing.revision, name="Charizard", catalog_id="base1-4",
+            collector_number="4", set_name="Base Set", language="English", edition="Unlimited",
+            variant="holo", holo="holo", condition="graded", grading_company="PSA", grade=6,
+            confirmed=True, sales=[{"source":"Test auction", "url":f"https://example.com/{i}",
+                                    "amount_cad":amount, "sold_on":now().date()}
+                                   for i, amount in enumerate([290, 300, 310])])
+        manual_review(listing.id, review, db)
+        assert listing.status == "eligible"
+        assert listing.result["valuation"]["market_value"] == 270
+        assert listing.result["maximum_offer"] == 150
+        with pytest.raises(ValueError, match="current"):
+            manual_review(listing.id, review, db)
+
+        ingest(db, data.model_copy(update={"asking":125}))
+        process(db, db.scalar(select(Job).where(Job.revision == listing.revision)))
+        assert listing.result["maximum_offer"] == 125
+        conversation = start(db, listing)
+        assert conversation.state["pending"]["offer"] <= 125
+        with pytest.raises(ValueError, match="manual sending"):
+            approve(db, conversation, pending_id=conversation.state["pending"]["id"])
+        approve(db, conversation, manual_confirmation=True)
+        assert conversation.status == "awaiting_seller"
+
+
+def test_operator_review_requires_distinct_sales():
+    from app.review import ManualReview
+    from app.schemas import now
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="distinct source URL"):
+        ManualReview(
+            revision=1, name="Charizard", catalog_id="base1-4", collector_number="4",
+            set_name="Base Set", language="English", edition="Unlimited", variant="holo",
+            holo="holo", condition="near mint", confirmed=True,
+            sales=[{"source":"Test auction", "url":f"https://example.com/1?ref={i}",
+                    "amount_cad":300, "sold_on":now().date()} for i in range(3)])
