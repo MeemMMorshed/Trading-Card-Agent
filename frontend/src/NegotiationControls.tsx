@@ -53,3 +53,40 @@ export function OfferEditor({id, pending, act}: {
     <button className="secondary">{pending ? "Update draft" : "Draft offer"}</button>
   </form>;
 }
+
+export function SellerHandoff({prepare, confirm}: {
+  prepare: () => Promise<{message: string; url: string | null}>;
+  confirm: () => Promise<void>;
+}) {
+  const [link, setLink] = useState<string | null>();
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function copyOffer() {
+    setBusy(true);
+    setLink(undefined);
+    try {
+      const draft = await prepare();
+      setLink(draft.url);
+      try {
+        await navigator.clipboard.writeText(draft.message);
+        setStatus("Copied. Open the listing and paste the offer in Messenger.");
+      } catch {
+        setStatus("Copy the proposal above manually, then open the listing.");
+      }
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not check this offer.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="panel">
+    <button type="button" disabled={busy} onClick={copyOffer}>Check and copy offer</button>
+    {status && <p role="status">{status}</p>}
+    {link !== undefined && <div className="toolbar">
+      {link && <a className="link" href={link} target="_blank" rel="noreferrer">Open Marketplace listing</a>}
+      <button type="button" className="secondary" onClick={confirm}>Confirm manually sent</button>
+    </div>}
+  </div>;
+}
