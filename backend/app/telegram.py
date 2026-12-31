@@ -30,11 +30,13 @@ def notify(text: str, conversation_id=None, approval=False, pending_id=None):
 def conversation_notification(conversation, listing):
     state = conversation.state
     valuation = listing.result.get("valuation") or {}
-    econ = listing.result.get("economics") or {}
+    agreement = state.get("agreement") or {}
+    econ = agreement.get("economics") or listing.result.get("economics") or {}
+    heading = "Price agreed — your turn to arrange pickup" if conversation.status == "deal_accepted" else conversation.status
     text = (
-        f"{conversation.status}: {listing.data['title']}\n"
+        f"{heading}: {listing.data['title']}\n"
         f"Original asking CAD {state['original_asking']:.2f}\n"
-        f"Current offer CAD {state.get('current_offer', 0):.2f}\n"
+        f"{'Agreed price' if agreement else 'Current offer'} CAD {state.get('current_offer', 0):.2f}\n"
         f"Market value CAD {valuation.get('market_value', 0):.2f}\n"
         f"Maximum CAD {state.get('maximum_offer', 0):.2f}\n"
         f"Estimated profit CAD {econ.get('profit', 0):.2f} | ROI {econ.get('roi', 0):.2f}%\n"

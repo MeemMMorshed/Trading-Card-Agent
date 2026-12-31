@@ -5,9 +5,10 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from sqlalchemy import select
 from pydantic import BaseModel, Field, HttpUrl, StringConstraints
 from typing import Annotated
+from datetime import date, time
 from .db import Base, engine, Session, Preferences, Listing, Job, Conversation, Purchase
 from .config import config
-from .schemas import Settings, ListingInput, SellerEvent, Comparable
+from .schemas import Settings, ListingInput, SellerEvent, Comparable, now
 from .marketplace import listing_id_from_url, usage
 from .review import ManualReview
 from .db import Audit
@@ -260,9 +261,29 @@ def edit_offer(id: int, value: OfferEdit, db=Depends(transact)):
 @app.post("/api/conversations/{id}/seller", dependencies=[Depends(auth)])
 def seller(id:int,event:SellerEvent,db=Depends(transact)):
     conversation = row(db,Conversation,id)
+    previous = event.event_id in conversation.state.get("events", [])
     seller_event(db,conversation,event)
-    if settings(db).notifications:
+    if not previous and settings(db).notifications:
         conversation_notification(conversation,row(db,Listing,conversation.listing_id))
+    return conversation
+
+
+class PickupPlan(BaseModel):
+    day: date
+    local_time: time
+    location: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
+
+
+@app.put("/api/conversations/{id}/pickup", dependencies=[Depends(auth)])
+def plan_pickup(id: int, value: PickupPlan, db=Depends(transact)):
+    settings(db, lock=True)
+    conversation = row(db, Conversation, id)
+    if conversation.status != "deal_accepted":
+        raise ValueError("A seller must agree to the price first")
+    if row(db, Listing, conversation.listing_id).provider == "simulation":
+        raise ValueError("Pickup plans are for real listings only")
+    conversation.state = {**conversation.state, "pickup": value.model_dump(mode="json")}
+    db.add(Audit(action="pickup_planned", data={"conversation_id": id, "at":now().isoformat()}))
     return conversation
 
 
@@ -284,6 +305,8 @@ def control(id:int,action:str,value:Approval | None = None,db=Depends(transact))
     elif action=="purchase":
         purchase(db,conversation)
     elif action in {"paused","ended","manual","review"}:
+        if conversation.status == "deal_accepted" and action != "ended":
+            raise ValueError("Price agreed. Record the purchase or end the deal.")
         if conversation.status in {"ended", "purchased"}:
             raise ValueError("Conversation is already closed")
         conversation.status = action

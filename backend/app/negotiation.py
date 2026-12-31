@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from .config import config
 from .db import Listing, Conversation, Purchase, Audit
 from .pipeline import settings
-from .policy import geography, maximum_offer
+from .policy import geography, maximum_offer, economics
 from .schemas import ListingInput, SellerEvent, now, Comparable
 from .marketplace import listing_id_from_url, usage
 
@@ -273,7 +273,20 @@ def seller_event(db, conversation, event: SellerEvent):
         conversation.status = "ended"
         conversation.reserved = 0
     elif event.accepted:
-        enforce(db, conversation, state["current_offer"])
+        cap = enforce(db, conversation, state["current_offer"])
+        listing = db.get(Listing, conversation.listing_id)
+        prefs = settings(db)
+        distance, _ = geography(ListingInput.model_validate(listing.data), prefs)
+        value = listing.result["valuation"]["market_value"]
+        state["agreement"] = {
+            "accepted_at": now().isoformat(), "price": state["current_offer"],
+            "cap": cap, "listing_revision": listing.revision,
+            "distance": round(distance, 2), "risk": listing.result["risk"],
+            "economics": economics(value, state["current_offer"], distance, prefs),
+        }
+        state["maximum_offer"] = cap
+        state["pending"] = None
+        conversation.state = state
         conversation.status = "deal_accepted"
         conversation.reserved = state["current_offer"]
         db.add(Audit(action="seller_accepted", data={"conversation_id":conversation.id,
@@ -289,6 +302,9 @@ def purchase(db, conversation):
     if conversation.status != "deal_accepted":
         raise ValueError("Seller acceptance required")
     price = conversation.state["current_offer"]
+    agreement = conversation.state.get("agreement")
+    if agreement and db.get(Listing, conversation.listing_id).revision != agreement["listing_revision"]:
+        raise ValueError("Listing changed after acceptance. Review the deal before recording a purchase.")
     enforce(db, conversation, price)
     purchase = Purchase(conversation_id=conversation.id, amount=price)
     db.add(purchase)

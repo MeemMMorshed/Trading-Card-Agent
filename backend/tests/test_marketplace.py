@@ -218,7 +218,7 @@ def test_alert_requires_direct_marketplace_item_link(session_factory):
 
 
 def test_operator_review_without_llm(monkeypatch, session_factory):
-    from app.api import manual_review, prepare_message, Approval
+    from app.api import manual_review, prepare_message, Approval, PickupPlan, plan_pickup
     from app.review import ManualReview
     from app.negotiation import start, seller_event, purchase
     from app.schemas import now, SellerEvent
@@ -271,6 +271,16 @@ def test_operator_review_without_llm(monkeypatch, session_factory):
         seller_event(db, conversation, SellerEvent(event_id="yes", message="Accepted", asking=agreed, accepted=True))
         assert conversation.status == "deal_accepted"
         assert conversation.reserved == agreed
+        agreement = conversation.state["agreement"]
+        assert agreement["price"] == agreed
+        assert agreement["economics"]["price"] == agreed
+        assert agreement["economics"]["profit"] > listing.result["economics"]["profit"]
+        plan = PickupPlan(day=now().date(), local_time="14:00", location="Public library")
+        plan_pickup(conversation.id, plan, db)
+        assert conversation.state["pickup"]["location"] == "Public library"
+        assert conversation.status == "deal_accepted"
+        assert conversation.reserved == agreed
+        assert "Public library" not in str(conversation.state["history"])
         assert purchase(db, conversation).amount == agreed
         assert conversation.reserved == 0
 
