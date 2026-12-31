@@ -129,7 +129,8 @@ def simulate(db=Depends(transact)):
     for data in SimulationProvider().discover():
         ingest(db,data)
     db.flush()
-    for job in db.scalars(select(Job).where(Job.status=="queued")).all():
+    for job in db.scalars(select(Job).join(Listing, Listing.id == Job.listing_id).where(
+            Job.status=="queued", Listing.provider=="simulation")).all():
         process(db,job)
     return {"status":"ok"}
 

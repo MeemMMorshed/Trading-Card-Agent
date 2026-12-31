@@ -53,12 +53,17 @@ builder.add_edge("decide", END)
 agent = builder.compile()
 
 
-def budget(db, prefs, exclude=None):
+def budget(db, prefs, exclude=None, *, simulation=False):
     today = now().replace(hour=0, minute=0, second=0, microsecond=0)
     month = today.replace(day=1)
-    daily = db.scalar(select(func.coalesce(func.sum(Purchase.amount), 0)).where(Purchase.purchased_at >= today))
-    monthly = db.scalar(select(func.coalesce(func.sum(Purchase.amount), 0)).where(Purchase.purchased_at >= month))
-    query = select(func.coalesce(func.sum(Conversation.reserved), 0))
+    scope = Listing.provider == "simulation" if simulation else Listing.provider != "simulation"
+    purchases = (select(func.coalesce(func.sum(Purchase.amount), 0))
+                 .join(Conversation, Purchase.conversation_id == Conversation.id)
+                 .join(Listing, Conversation.listing_id == Listing.id).where(scope))
+    daily = db.scalar(purchases.where(Purchase.purchased_at >= today))
+    monthly = db.scalar(purchases.where(Purchase.purchased_at >= month))
+    query = (select(func.coalesce(func.sum(Conversation.reserved), 0))
+             .join(Listing, Conversation.listing_id == Listing.id).where(scope))
     if exclude is not None:
         query = query.where(Conversation.id != exclude)
     reserved = db.scalar(query)
@@ -73,6 +78,8 @@ def enforce(db, conversation, price=0):
     distance, geo = geography(data, prefs)
     if (listing.provider == "simulation" and not config.simulation):
         raise ValueError("Simulation disabled")
+    if prefs.mode == "autonomous" and listing.provider != "simulation":
+        raise ValueError("Live autonomous messaging is unavailable. Switch to approval mode.")
     if (prefs.emergency_stop or prefs.mode == "monitoring" or geo != "verified"
             or listing.status != "eligible" or not data.available or data.asking < prefs.minimum_asking):
         raise ValueError("Policy blocks negotiation")
@@ -89,7 +96,7 @@ def enforce(db, conversation, price=0):
     if market["confidence"] < prefs.minimum_confidence or listing.result["risk"]["score"] > prefs.maximum_risk or market["market_value"] >= prefs.manual_verification_value:
         raise ValueError("Manual verification required")
     cap = maximum_offer(market["market_value"], min(data.asking, conversation.state.get("asking", data.asking)), distance, prefs)
-    cap = min(cap, budget(db, prefs, conversation.id))
+    cap = min(cap, budget(db, prefs, conversation.id, simulation=listing.provider == "simulation"))
     if price < 0 or price > cap or cap <= 0:
         raise ValueError("Offer exceeds current limits or budget")
     return cap

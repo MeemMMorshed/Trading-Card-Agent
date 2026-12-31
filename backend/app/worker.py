@@ -7,7 +7,7 @@ from .pipeline import ingest, process, settings
 from .providers import SimulationProvider
 from .telegram import notify, poll_callbacks
 from .db import Listing
-from .negotiation import start, approve
+from .automation import run_simulation
 from .marketplace import SerpApiProvider, reserve_scan
 from .delivery import scan_deliveries
 
@@ -18,7 +18,8 @@ celery.conf.update(task_acks_late=True, task_reject_on_worker_lost=True,
                    beat_schedule={"recover-jobs":{"task":"cards.scan","schedule":60.0},
                                   "discover":{"task":"cards.discover","schedule":60.0},
                                   "telegram":{"task":"cards.telegram","schedule":15.0},
-                                  "delivery":{"task":"cards.delivery","schedule":15.0}})
+                                  "delivery":{"task":"cards.delivery","schedule":15.0},
+                                  "simulation":{"task":"cards.simulation","schedule":15.0}})
 
 
 @celery.task(name="cards.discover")
@@ -67,14 +68,6 @@ def run(self, job_id):
                 if listing.status == "eligible" and job.status == "done":
                     if prefs.notifications:
                         notify(f"Eligible listing: {listing.data['title']} | cap CAD {listing.result['maximum_offer']:.2f}")
-                    if prefs.mode == "autonomous" and not prefs.emergency_stop and listing.provider == "simulation":
-                        try:
-                            with db.begin_nested():
-                                conversation = start(db, listing)
-                                if conversation.status == "proposed":
-                                    approve(db, conversation)
-                        except ValueError:
-                            logger.info("Negotiation blocked by policy for listing %s", listing.id)
     except Exception as exc:
         logger.exception("Listing processing failure job=%s", job_id)
         with Session.begin() as db:
@@ -95,3 +88,8 @@ def telegram():
 @celery.task(name="cards.delivery")
 def delivery():
     scan_deliveries()
+
+
+@celery.task(name="cards.simulation")
+def simulation():
+    run_simulation()
