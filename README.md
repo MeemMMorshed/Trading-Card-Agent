@@ -11,6 +11,12 @@ A single-agent Pokémon card sourcing workspace with a persistent listing pipeli
 
 The dashboard binds to loopback. For remote access use a private VPN or authenticated HTTPS reverse proxy. Never expose the development credentials or an unencrypted HTTP dashboard over the internet. Keep the database and worker networks private. Back up the PostgreSQL volume. Containers restart automatically, and queued jobs are recovered by the scheduled scan.
 
+## Autonomous simulation
+
+In **Settings**, select **Autonomous simulation** and save. With `SIMULATION=true`, Celery checks eligible sample listings every 15 seconds. It starts new conversations and advances one turn per check, using persisted seller events. The sample Charizard seller counters and then accepts. The binder seller declines. Existing operator-managed conversations remain manual. The worker stops at seller acceptance and requires separate confirmation for a simulated purchase record. No live seller is contacted.
+
+Use **Emergency stop** or switch to Approval to suspend automated turns. Sample and real listings use separate spending and reservation totals. The simulation does not need API keys. Approval remains the default for fresh installations. Automated live negotiation requires authorized discovery, verified location and price evidence, and a messaging provider supporting automated sends and incoming seller replies. The current Marketplace connectors do not provide that end-to-end capability.
+
 ## Integration status
 
 Simulation works independently of Facebook. Use **Listings → Import a Marketplace alert** to enter the direct item link, title and CAD price from a saved-search alert. Open the imported listing to verify its location. Advanced JSON import is also available. SerpApi discovery and Reduck initial-message delivery connectors are implemented and tested with mocked responses. Live calls remain disabled until provider credentials and documented Meta authorization are configured. See [Marketplace connector setup and free-tier quotas](docs/marketplace-connectors.md). Live proposals can also be copied manually and recorded with manual-send confirmation. Operator-supplied comparable completed sales can be submitted to the authenticated `POST /api/listings/{id}/evidence` endpoint. No payment or pickup action is performed by this application.
