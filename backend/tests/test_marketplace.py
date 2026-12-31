@@ -218,7 +218,7 @@ def test_alert_requires_direct_marketplace_item_link(session_factory):
 
 
 def test_operator_review_without_llm(monkeypatch, session_factory):
-    from app.api import manual_review
+    from app.api import manual_review, prepare_message, Approval
     from app.review import ManualReview
     from app.negotiation import start, seller_event, purchase
     from app.schemas import now, SellerEvent
@@ -251,6 +251,13 @@ def test_operator_review_without_llm(monkeypatch, session_factory):
         assert listing.result["maximum_offer"] == 125
         conversation = start(db, listing)
         assert conversation.state["pending"]["offer"] <= 125
+        approval = Approval(pending_id=conversation.state["pending"]["id"])
+        draft = prepare_message(conversation.id, approval, db)
+        assert draft["url"] == result()["link"]
+        assert draft["message"] == conversation.state["pending"]["message"]
+        assert conversation.status == "proposed"
+        with pytest.raises(ValueError, match="changed"):
+            prepare_message(conversation.id, Approval(pending_id="stale"), db)
         with pytest.raises(ValueError, match="manual sending"):
             approve(db, conversation, pending_id=conversation.state["pending"]["id"])
         approve(db, conversation, manual_confirmation=True)

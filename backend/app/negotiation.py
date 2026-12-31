@@ -182,7 +182,7 @@ def record_sent(db, conversation, action):
         "message":pending["message"], "pending_id":pending.get("id")}))
 
 
-def approve(db, conversation, manual_confirmation=False, pending_id=None):
+def check_proposal(db, conversation, pending_id):
     settings(db, lock=True)
     db.flush()
     db.refresh(conversation)
@@ -196,6 +196,12 @@ def approve(db, conversation, manual_confirmation=False, pending_id=None):
     listing = db.get(Listing, conversation.listing_id)
     if pending.get("listing_revision", listing.revision) != listing.revision:
         raise ValueError("Listing changed. Refresh the proposal before sending.")
+    return listing, pending
+
+
+def approve(db, conversation, manual_confirmation=False, pending_id=None):
+    listing, pending = check_proposal(db, conversation, pending_id)
+    state = dict(conversation.state)
     if manual_confirmation and listing.provider == "simulation":
         raise ValueError("Manual confirmation is for live listings")
     if listing.provider != "simulation" and not manual_confirmation:

@@ -79,3 +79,20 @@ def test_budget_and_source_isolation(factory):
         assert len(rows) == 1
         assert rows[0].reserved == 120
         assert db.get(Listing, rows[0].listing_id).provider == "simulation"
+
+
+def test_real_workspace_hides_sample_records(factory, monkeypatch):
+    from app.api import listings, conversations, inventory
+    from app.negotiation import purchase
+
+    for _ in range(3):
+        automation.run_simulation()
+    with factory.begin() as db:
+        accepted = db.scalar(select(Conversation).where(Conversation.status == "deal_accepted"))
+        purchase(db, accepted)
+        db.add(Listing(provider="manual", external_id="real", data={}, status="review"))
+        db.flush()
+        monkeypatch.setattr(config, "simulation", False)
+        assert [row.external_id for row in listings(db)] == ["real"]
+        assert not conversations(db)
+        assert not inventory(db)

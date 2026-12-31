@@ -13,7 +13,7 @@ from .review import ManualReview
 from .db import Audit
 from .pipeline import settings, ingest, process, evaluate
 from .providers import SimulationProvider
-from .negotiation import start, approve, seller_event, purchase, record_sent, revise_offer
+from .negotiation import start, approve, seller_event, purchase, record_sent, revise_offer, check_proposal
 from .telegram import conversation_notification
 
 
@@ -76,7 +76,10 @@ def update_settings(value: Settings, db=Depends(transact)):
 
 @app.get("/api/listings", dependencies=[Depends(auth)])
 def listings(db=Depends(transact)):
-    return db.scalars(select(Listing).order_by(Listing.discovered_at.desc())).all()
+    query = select(Listing).order_by(Listing.discovered_at.desc())
+    if not config.simulation:
+        query = query.where(Listing.provider != "simulation")
+    return db.scalars(query).all()
 
 
 @app.post("/api/listings", dependencies=[Depends(auth)])
@@ -154,7 +157,11 @@ def verify_location(id: int, value: LocationVerification, db=Depends(transact)):
     listing.revision += 1
     listing.status = "queued"
     listing.result = {}
-    db.add(Job(listing_id=listing.id, revision=listing.revision))
+    job = Job(listing_id=listing.id, revision=listing.revision)
+    db.add(job)
+    if not config.llm_api_key:
+        # Without a model this step is local, so the review form can open immediately.
+        process(db, job)
     return listing
 
 
@@ -202,7 +209,10 @@ def add_evidence(id:int, evidence:list[Comparable], db=Depends(transact)):
 
 @app.get("/api/conversations", dependencies=[Depends(auth)])
 def conversations(db=Depends(transact)):
-    return db.scalars(select(Conversation)).all()
+    query = select(Conversation)
+    if not config.simulation:
+        query = query.join(Listing, Conversation.listing_id == Listing.id).where(Listing.provider != "simulation")
+    return db.scalars(query).all()
 
 
 @app.post("/api/listings/{id}/negotiate", dependencies=[Depends(auth)])
@@ -223,6 +233,17 @@ def approve_message(id:int, value:Approval | None = None,db=Depends(transact)):
     conversation = row(db,Conversation,id)
     approve(db,conversation,pending_id=value.pending_id if value else None)
     return conversation
+
+
+@app.post("/api/conversations/{id}/prepare-message", dependencies=[Depends(auth)])
+def prepare_message(id: int, value: Approval, db=Depends(transact)):
+    conversation = row(db, Conversation, id)
+    listing, pending = check_proposal(db, conversation, value.pending_id)
+    if listing.provider == "simulation":
+        raise ValueError("Only real listings can be opened in Marketplace")
+    item_id = listing_id_from_url(listing.data.get("url"))
+    url = f"https://www.facebook.com/marketplace/item/{item_id}/" if item_id else None
+    return {"message": pending["message"], "url": url}
 
 
 class OfferEdit(Approval):
@@ -275,7 +296,11 @@ def control(id:int,action:str,value:Approval | None = None,db=Depends(transact))
 
 @app.get("/api/inventory", dependencies=[Depends(auth)])
 def inventory(db=Depends(transact)):
-    return db.scalars(select(Purchase)).all()
+    query = select(Purchase)
+    if not config.simulation:
+        query = (query.join(Conversation, Purchase.conversation_id == Conversation.id)
+                 .join(Listing, Conversation.listing_id == Listing.id).where(Listing.provider != "simulation"))
+    return db.scalars(query).all()
 
 class ResaleUpdate(BaseModel):
     resale: float = Field(ge=0)
