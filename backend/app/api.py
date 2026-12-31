@@ -13,7 +13,7 @@ from .review import ManualReview
 from .db import Audit
 from .pipeline import settings, ingest, process, evaluate
 from .providers import SimulationProvider
-from .negotiation import start, approve, seller_event, purchase, record_sent
+from .negotiation import start, approve, seller_event, purchase, record_sent, revise_offer
 from .telegram import conversation_notification
 
 
@@ -224,6 +224,17 @@ def approve_message(id:int, value:Approval | None = None,db=Depends(transact)):
     return conversation
 
 
+class OfferEdit(Approval):
+    price: float = Field(gt=0, allow_inf_nan=False, multiple_of=.01)
+
+
+@app.post("/api/conversations/{id}/edit-offer", dependencies=[Depends(auth)])
+def edit_offer(id: int, value: OfferEdit, db=Depends(transact)):
+    conversation = row(db, Conversation, id)
+    revise_offer(db, conversation, value.pending_id, value.price)
+    return conversation
+
+
 @app.post("/api/conversations/{id}/seller", dependencies=[Depends(auth)])
 def seller(id:int,event:SellerEvent,db=Depends(transact)):
     conversation = row(db,Conversation,id)
@@ -234,7 +245,7 @@ def seller(id:int,event:SellerEvent,db=Depends(transact)):
 
 
 @app.post("/api/conversations/{id}/{action}", dependencies=[Depends(auth)])
-def control(id:int,action:str,db=Depends(transact)):
+def control(id:int,action:str,value:Approval | None = None,db=Depends(transact)):
     settings(db,lock=True)
     conversation = row(db,Conversation,id)
     if conversation.status in {"sending","send_pending","delivery_unknown"}:
@@ -247,12 +258,15 @@ def control(id:int,action:str,db=Depends(transact)):
             return conversation
         raise ValueError("Delivery needs reconciliation; check the Reduck run and Messenger manually")
     if action=="manual-sent":
-        approve(db,conversation,manual_confirmation=True)
+        approve(db,conversation,manual_confirmation=True,pending_id=value.pending_id if value else None)
     elif action=="purchase":
         purchase(db,conversation)
     elif action in {"paused","ended","manual","review"}:
+        if conversation.status in {"ended", "purchased"}:
+            raise ValueError("Conversation is already closed")
         conversation.status = action
-        conversation.reserved = 0
+        conversation.state = {**conversation.state, "pending":None}
+        conversation.reserved = conversation.state.get("current_offer", 0) if action in {"paused","review"} else 0
     else:
         raise ValueError("Unknown action")
     return conversation

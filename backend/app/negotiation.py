@@ -1,4 +1,3 @@
-from datetime import timedelta
 from typing import TypedDict
 from uuid import uuid4
 from sqlalchemy import select, func
@@ -68,12 +67,14 @@ def budget(db, prefs, exclude=None):
 
 def enforce(db, conversation, price=0):
     prefs = settings(db, lock=True)
-    listing = db.get(Listing, conversation.listing_id)
+    listing = db.scalar(select(Listing).where(Listing.id == conversation.listing_id)
+                        .execution_options(populate_existing=True).with_for_update())
     data = ListingInput.model_validate(listing.data)
     distance, geo = geography(data, prefs)
     if (listing.provider == "simulation" and not config.simulation):
         raise ValueError("Simulation disabled")
-    if prefs.emergency_stop or prefs.mode == "monitoring" or geo != "verified" or listing.status != "eligible":
+    if (prefs.emergency_stop or prefs.mode == "monitoring" or geo != "verified"
+            or listing.status != "eligible" or not data.available or data.asking < prefs.minimum_asking):
         raise ValueError("Policy blocks negotiation")
     if conversation.status in {"ended", "paused", "purchased", "manual"}:
         raise ValueError("Conversation is inactive")
@@ -98,20 +99,35 @@ def propose(db, conversation):
     cap = enforce(db, conversation)
     if len(conversation.state.get("offers", [])) >= 5:
         conversation.status = "review"
-        conversation.reserved = 0
+        conversation.state = {**conversation.state, "reason":"Five offers sent. Review before continuing."}
+        conversation.reserved = conversation.state.get("current_offer", 0)
         return
     state = dict(conversation.state)
     listing = db.get(Listing, conversation.listing_id)
-    if listing.result.get("manual_review") and not config.llm_api_key and not state["history"]:
-        decision = Decision(action="offer", offer=round(cap * .82, 2), reason="Suggested opening offer at 82% of the permitted maximum")
+    if listing.result.get("manual_review") and not config.llm_api_key:
+        previous = state.get("current_offer", 0)
+        if not state["history"]:
+            decision = Decision(action="offer", offer=round(cap * .82, 2),
+                                reason="Opening offer at 82% of the permitted maximum")
+        elif not state.get("counteroffer"):
+            decision = Decision(action="escalate", reason="Review the seller's reply before continuing.")
+        elif cap < previous:
+            decision = Decision(action="offer", offer=cap, reason="The seller reduced the price. Confirm the lower amount.")
+        elif cap == previous:
+            decision = Decision(action="escalate", reason="No room to increase the offer. Review the seller's terms.")
+        else:
+            offer = min(cap, round(previous + (cap - previous) * .6, 2))
+            decision = Decision(action="offer", offer=offer,
+                                reason="Counteroffer within your limit, based on the remaining room above your last offer.")
     else:
         decision = Decision.model_validate(agent.invoke({"history":state["history"], "cap":cap,
             "asking":state["asking"], "previous":state.get("current_offer",0),
             "simulation":listing.provider=="simulation", "decision":{}})["decision"])
     if decision.action in {"end","escalate"}:
         conversation.status = "ended" if decision.action == "end" else "review"
-        conversation.reserved = 0
+        conversation.reserved = state.get("current_offer", 0) if conversation.status == "review" else 0
         state["reason"] = decision.reason
+        state["pending"] = None
     elif decision.action in {"offer","photos"}:
         offer = decision.offer if decision.action == "offer" else None
         if offer is not None:
@@ -120,7 +136,8 @@ def propose(db, conversation):
                 raise ValueError("Invalid offer")
         message = (f"Hi! Would you consider ${offer:.2f} CAD? Purchase and pickup require my buyer's confirmation."
                    if offer is not None else "Could you share clear front and back photos, including the collector number and condition?")
-        state["pending"] = {"id":uuid4().hex,"message":message,"offer":offer,"reason":decision.reason}
+        state["pending"] = {"id":uuid4().hex,"message":message,"offer":offer,
+                            "reason":decision.reason,"listing_revision":listing.revision}
         state["maximum_offer"] = cap
         conversation.reserved = cap
         conversation.status = "proposed"
@@ -151,6 +168,7 @@ def record_sent(db, conversation, action):
         state["current_offer"] = pending["offer"]
         state["offers"] = state["offers"] + [pending["offer"]]
     state["pending"] = None
+    state["last_sent_id"] = pending.get("id")
     conversation.state = state
     conversation.status = "awaiting_seller"
     db.add(Audit(action=action, data={"conversation_id":conversation.id,
@@ -169,6 +187,8 @@ def approve(db, conversation, manual_confirmation=False, pending_id=None):
         raise ValueError("Proposal changed; refresh before approving")
     enforce(db, conversation, pending["offer"] or 0)
     listing = db.get(Listing, conversation.listing_id)
+    if pending.get("listing_revision", listing.revision) != listing.revision:
+        raise ValueError("Listing changed. Refresh the proposal before sending.")
     if manual_confirmation and listing.provider == "simulation":
         raise ValueError("Manual confirmation is for live listings")
     if listing.provider != "simulation" and not manual_confirmation:
@@ -189,30 +209,70 @@ def approve(db, conversation, manual_confirmation=False, pending_id=None):
     record_sent(db, conversation, "manual_message_confirmed" if manual_confirmation else "simulated_message_sent")
 
 
+def revise_offer(db, conversation, pending_id, price):
+    settings(db, lock=True)
+    db.refresh(conversation)
+    pending = conversation.state.get("pending") or {}
+    if price <= 0 or round(price, 2) != price:
+        raise ValueError("Use a positive CAD amount with at most two decimal places")
+    if conversation.status == "review" and not pending and pending_id == "":
+        if len(conversation.state.get("offers", [])) >= 5:
+            raise ValueError("Offer limit reached")
+    elif conversation.status != "proposed" or pending.get("id") != pending_id:
+        raise ValueError("Proposal changed. Refresh the conversation.")
+    elif pending.get("offer") is None:
+        raise ValueError("Only price proposals can be edited")
+    cap = enforce(db, conversation, price)
+    listing = db.get(Listing, conversation.listing_id)
+    message = f"Hi! Would you consider ${price:.2f} CAD? Purchase and pickup require my buyer's confirmation."
+    conversation.state = {**conversation.state, "maximum_offer":cap, "pending":{
+        "id":uuid4().hex, "offer":price, "message":message, "listing_revision":listing.revision,
+        "reason":"Offer adjusted by the operator and checked against current limits."}}
+    conversation.status = "proposed"
+    conversation.reserved = cap
+    db.add(Audit(action="offer_revised", data={"conversation_id":conversation.id, "price":price}))
+
+
 def seller_event(db, conversation, event: SellerEvent):
     settings(db, lock=True)
+    db.flush()
+    db.refresh(conversation)
     state = dict(conversation.state)
     if event.event_id in state["events"]:
         return
     if conversation.status != "awaiting_seller":
         raise ValueError("Conversation not awaiting seller")
+    if event.reply_to is not None and event.reply_to != state.get("last_sent_id"):
+        raise ValueError("Seller response belongs to an earlier proposal")
+    if event.accepted and event.declined:
+        raise ValueError("Choose acceptance or decline")
+    if event.accepted and (not state.get("current_offer") or
+                           (event.asking is not None and event.asking != state["current_offer"])):
+        raise ValueError("Acceptance must match the last sent offer")
     state["events"] = state["events"] + [event.event_id]
-    state["history"] = state["history"] + [{"role":"seller","message":event.message}]
+    state["history"] = state["history"] + [{"role":"seller","message":event.message,
+                                            "asking":event.asking}]
+    state["counteroffer"] = event.asking if not event.accepted and not event.declined else None
     if event.asking is not None:
         state["asking"] = event.asking
     conversation.state = state
     if event.declined:
         conversation.status = "ended"
         conversation.reserved = 0
-    elif event.accepted and state.get("current_offer") and (event.asking is None or event.asking == state["current_offer"]):
+    elif event.accepted:
         enforce(db, conversation, state["current_offer"])
         conversation.status = "deal_accepted"
         conversation.reserved = state["current_offer"]
+        db.add(Audit(action="seller_accepted", data={"conversation_id":conversation.id,
+                                                     "amount":state["current_offer"]}))
     else:
         propose(db, conversation)
 
 
 def purchase(db, conversation):
+    settings(db, lock=True)
+    db.flush()
+    db.refresh(conversation)
     if conversation.status != "deal_accepted":
         raise ValueError("Seller acceptance required")
     price = conversation.state["current_offer"]

@@ -220,8 +220,8 @@ def test_alert_requires_direct_marketplace_item_link(session_factory):
 def test_operator_review_without_llm(monkeypatch, session_factory):
     from app.api import manual_review
     from app.review import ManualReview
-    from app.negotiation import start
-    from app.schemas import now
+    from app.negotiation import start, seller_event, purchase
+    from app.schemas import now, SellerEvent
     from app.pipeline import process
     from app.db import Job
 
@@ -255,6 +255,17 @@ def test_operator_review_without_llm(monkeypatch, session_factory):
             approve(db, conversation, pending_id=conversation.state["pending"]["id"])
         approve(db, conversation, manual_confirmation=True)
         assert conversation.status == "awaiting_seller"
+        seller_event(db, conversation, SellerEvent(event_id="counter", message="Could you do 140?", asking=140))
+        assert conversation.status == "proposed"
+        assert conversation.state["current_offer"] < conversation.state["pending"]["offer"] <= 125
+        assert conversation.reserved == 125
+        approve(db, conversation, manual_confirmation=True)
+        agreed = conversation.state["current_offer"]
+        seller_event(db, conversation, SellerEvent(event_id="yes", message="Accepted", asking=agreed, accepted=True))
+        assert conversation.status == "deal_accepted"
+        assert conversation.reserved == agreed
+        assert purchase(db, conversation).amount == agreed
+        assert conversation.reserved == 0
 
 
 def test_operator_review_requires_distinct_sales():

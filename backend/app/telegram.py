@@ -38,7 +38,7 @@ def conversation_notification(conversation, listing):
         f"Market value CAD {valuation.get('market_value', 0):.2f}\n"
         f"Maximum CAD {state.get('maximum_offer', 0):.2f}\n"
         f"Estimated profit CAD {econ.get('profit', 0):.2f} | ROI {econ.get('roi', 0):.2f}%\n"
-        f"Distance {listing.result.get('distance', 0):.2f} km\n"
+        f"Distance {(listing.result.get('distance') or 0):.2f} km\n"
         f"Risk {listing.result.get('risk', {}).get('score', 0)}\n"
         f"{listing.data.get('url') or ''}\n"
         f"{(state.get('pending') or {}).get('message', '')}"

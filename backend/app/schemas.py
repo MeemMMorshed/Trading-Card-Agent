@@ -86,8 +86,9 @@ class Comparable(BaseModel):
 
 
 class SellerEvent(BaseModel):
-    event_id: str
-    message: str
-    asking: float | None = Field(None, ge=0)
+    event_id: str = Field(min_length=1, max_length=200)
+    reply_to: str | None = None
+    message: str = Field(min_length=1, max_length=5000)
+    asking: float | None = Field(None, gt=0, allow_inf_nan=False)
     accepted: bool = False
     declined: bool = False

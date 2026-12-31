@@ -141,3 +141,43 @@ def test_pricing_outage_blocks_negotiation(db, monkeypatch):
     assert item.status=="review"
     with pytest.raises(ValueError):
         start(db,item)
+
+
+def test_edit_revalidates_price_and_invalidates_approval(db):
+    from app.negotiation import revise_offer
+
+    c = start(db, listing(db))
+    old_id = c.state["pending"]["id"]
+    with pytest.raises(ValueError, match="exceeds"):
+        revise_offer(db, c, old_id, c.state["maximum_offer"] + 1)
+    revise_offer(db, c, old_id, 120)
+    with pytest.raises(ValueError, match="changed"):
+        approve(db, c, pending_id=old_id)
+    approve(db, c, pending_id=c.state["pending"]["id"])
+    assert c.state["offers"] == [120]
+    assert "$120.00" in c.state["history"][0]["message"]
+
+
+def test_listing_revision_requires_fresh_approval(db):
+    item = listing(db)
+    c = start(db, item)
+    changed = SimulationProvider().discover()[0]
+    changed.asking = 175
+    ingest(db, changed)
+    process(db, db.scalar(select(Job).where(Job.revision == item.revision)))
+    with pytest.raises(ValueError, match="Listing changed"):
+        approve(db, c)
+    assert c.status == "proposed"
+
+
+def test_wrong_price_or_stale_reply_cannot_accept(db):
+    c = start(db, listing(db))
+    approve(db, c)
+    for event in [
+        SellerEvent(event_id="price", message="Accepted", asking=999, accepted=True),
+        SellerEvent(event_id="previous", message="Accepted", reply_to="old", accepted=True),
+    ]:
+        with pytest.raises(ValueError):
+            seller_event(db, c, event)
+    assert c.status == "awaiting_seller"
+    assert not c.state["events"]
