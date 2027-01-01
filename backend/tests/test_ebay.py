@@ -111,3 +111,53 @@ def test_invalid_ebay_links_and_expired_listings(db):
     process(db, db.scalar(select(Job)))
     assert listing.status == "rejected"
     assert listing.result["reason"] == "Listing ended"
+
+
+def test_worker_refreshes_older_items_and_reports_scan(monkeypatch):
+    from app import worker
+    from app.api import integrations
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(worker, "Session", factory)
+    monkeypatch.setattr(worker.scan, "delay", lambda: None)
+    monkeypatch.setattr(config, "simulation", False)
+    monkeypatch.setattr(config, "ebay_client_id", "test")
+    monkeypatch.setattr(config, "ebay_client_secret", "secret")
+    with factory.begin() as db:
+        prefs = Settings(ebay_postal_code="M5V1A1", keywords=["pokemon cards"])
+        db.add(Preferences(id=1, data=prefs.model_dump()))
+        listing = ingest(db, ebay.normalize(item()))
+        process(db, db.scalar(select(Job)))
+
+    def request(self, path, params=None):
+        if path == "item_summary/search":
+            return {"itemSummaries":[]}
+        assert path == "item/v1%7C123456789012%7C0"
+        return {**item(), "price":{"value":"120", "currency":"CAD"}}
+
+    monkeypatch.setattr(ebay.EbayProvider, "request", request)
+    worker.ebay_scan.run()
+    with factory.begin() as db:
+        listing = db.get(Listing, listing.id)
+        assert listing.data["asking"] == 120
+        assert listing.revision == 2
+        assert listing.status == "queued"
+        report = integrations(db)["ebay"]["last_scan"]
+        assert report["status"] == "success"
+        assert report["matches"] == 0
+        assert report["refreshed"] == 1
+
+
+def test_refresh_flags_unavailable_items(monkeypatch, db):
+    provider = ebay.EbayProvider(Settings())
+    data = ebay.normalize(item())
+    monkeypatch.setattr(provider, "request", lambda path: {
+        **item(), "estimatedAvailabilities": [{"estimatedAvailabilityStatus":"OUT_OF_STOCK"}],
+    })
+    listing = ingest(db, provider.refresh(data))
+    process(db, db.scalar(select(Job)))
+    assert listing.status == "rejected"
+    assert listing.result["reason"] == "Listing unavailable"

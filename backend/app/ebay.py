@@ -2,7 +2,7 @@
 import logging
 import re
 from time import monotonic
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, quote
 
 import httpx
 from pydantic import ValidationError
@@ -68,27 +68,34 @@ class EbayProvider:
     def __init__(self, prefs: Settings):
         self.prefs = prefs
 
-    def search(self, keyword):
+    def request(self, path, params=None):
         global _token
         if not config.ebay_ready or not self.prefs.ebay_postal_code:
             raise ValueError("eBay requires approved production keys and a Canadian pickup postal code")
+        response = httpx.get(
+            API + "/buy/browse/v1/" + path,
+            headers={"Authorization": "Bearer " + application_token(), "X-EBAY-C-MARKETPLACE-ID": "EBAY_CA"},
+            params=params, timeout=20,
+        )
+        if response.status_code == 401:
+            _token = None
+        response.raise_for_status()
+        return response.json()
+
+    def search(self, keyword):
         filters = [
             "pickupCountry:CA", "pickupPostalCode:" + self.prefs.ebay_postal_code,
             f"pickupRadius:{self.prefs.radius:g}", "pickupRadiusUnit:km",
             "deliveryOptions:{SELLER_ARRANGED_LOCAL_PICKUP}",
             f"price:[{self.prefs.minimum_asking:g}..]", "priceCurrency:CAD",
         ]
-        response = httpx.get(
-            API + "/buy/browse/v1/item_summary/search",
-            headers={"Authorization": "Bearer " + application_token(), "X-EBAY-C-MARKETPLACE-ID": "EBAY_CA"},
-            params={"q": keyword, "filter": ",".join(filters), "sort": "newlyListed", "limit": 50},
-            timeout=20,
-        )
-        if response.status_code == 401:
-            _token = None
-        response.raise_for_status()
+        payload = self.request("item_summary/search", {
+            "q": keyword, "filter": ",".join(filters), "sort": "newlyListed", "limit": 50,
+        })
+        if not isinstance(payload, dict) or "errors" in payload or not isinstance(payload.get("itemSummaries", []), list):
+            raise ValueError("Invalid eBay search response")
         listings = []
-        for item in response.json().get("itemSummaries", []):
+        for item in payload.get("itemSummaries", []):
             try:
                 listing = normalize(item)
                 if listing.asking >= self.prefs.minimum_asking and (
@@ -97,3 +104,26 @@ class EbayProvider:
             except (KeyError, TypeError, ValueError, ValidationError):
                 logger.debug("Skipped unsupported or invalid eBay item")
         return listings
+
+
+    def refresh(self, previous: ListingInput):
+        """Check a tracked item even when it falls outside the newest search results."""
+        if previous.expires_at and previous.expires_at <= now():
+            return previous.model_copy(update={"available": False})
+        item = self.request("item/" + quote(previous.external_id, safe=""))
+        if item.get("itemId") != previous.external_id:
+            raise ValueError("Unexpected eBay item ID")
+        if ("BEST_OFFER" not in item.get("buyingOptions", [])
+                or any(row.get("estimatedAvailabilityStatus") == "OUT_OF_STOCK"
+                       for row in item.get("estimatedAvailabilities", []))):
+            return previous.model_copy(update={"available": False})
+        current = normalize(item)
+        if not current.description:
+            current.description = previous.description
+        if not current.published_at:
+            current.published_at = previous.published_at
+        if not current.expires_at:
+            current.expires_at = previous.expires_at
+        if current.expires_at and current.expires_at <= now():
+            current.available = False
+        return current

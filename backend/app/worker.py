@@ -1,8 +1,9 @@
 import logging
+from datetime import timedelta
 from celery import Celery
-from sqlalchemy import select
+from sqlalchemy import select, func
 from .config import config
-from .db import Session, Job
+from .db import Session, Job, Audit
 from .pipeline import ingest, process, settings
 from .providers import SimulationProvider
 from .telegram import notify, poll_callbacks
@@ -11,6 +12,7 @@ from .automation import run_simulation
 from .marketplace import SerpApiProvider, reserve_scan
 from .delivery import scan_deliveries
 from .ebay import EbayProvider
+from .schemas import ListingInput, now
 import httpx
 from redis import Redis
 
@@ -109,19 +111,82 @@ def ebay_scan(self):
     if not config.ebay_ready or not prefs.ebay_postal_code:
         return
     provider = EbayProvider(prefs)
-    for keyword in dict.fromkeys(prefs.keywords):
-        if not keyword.strip():
-            continue
-        try:
+    searches = 0
+    refreshed = 0
+    seen = set()
+    try:
+        for keyword in dict.fromkeys(prefs.keywords):
+            if not keyword.strip():
+                continue
+            reserve_ebay_request()
             listings = provider.search(keyword)
-        except httpx.HTTPError as error:
-            status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
-            logger.warning("eBay Browse request failed, HTTP status %s", status)
-            if status is None or status == 429 or status >= 500:
-                raise self.retry(countdown=60 * 2**self.request.retries)
-            return
-        with Session.begin() as db:
-            settings(db, lock=True)
-            for listing in listings:
-                ingest(db, listing)
-    scan.delay()
+            searches += 1
+            with Session.begin() as db:
+                settings(db, lock=True)
+                for listing in listings:
+                    if listing.external_id not in seen:
+                        ingest(db, listing)
+                        seen.add(listing.external_id)
+        for previous in tracked_items(seen):
+            reserve_ebay_request()
+            try:
+                current = provider.refresh(previous)
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code != 404:
+                    raise
+                current = previous.model_copy(update={"available": False})
+            with Session.begin() as db:
+                settings(db, lock=True)
+                item = db.scalar(select(Listing).where(
+                    Listing.provider == "ebay", Listing.external_id == previous.external_id
+                ).with_for_update())
+                if item and item.data == previous.model_dump(mode="json"):
+                    ingest(db, current)
+                    db.add(Audit(action="ebay_refresh", data={"listing_id":item.id}))
+                    refreshed += 1
+        record_ebay_scan("success", searches, len(seen), refreshed)
+    except httpx.HTTPError as error:
+        status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+        record_ebay_scan("HTTP " + str(status) if status else "Connection failed", searches, len(seen), refreshed)
+        if status is None or status == 429 or status >= 500:
+            raise self.retry(countdown=60 * 2**self.request.retries)
+    except QuotaReached:
+        record_ebay_scan("Daily limit reached", searches, len(seen), refreshed)
+    except (KeyError, ValueError, TypeError):
+        record_ebay_scan("Invalid response", searches, len(seen), refreshed)
+    finally:
+        scan.delay()
+
+
+class QuotaReached(ValueError):
+    pass
+
+
+def reserve_ebay_request():
+    with Session.begin() as db:
+        settings(db, lock=True)
+        count = db.scalar(select(func.count(Audit.id)).where(
+            Audit.action == "ebay_request", Audit.created_at >= now() - timedelta(hours=24)
+        ))
+        if count >= 5000:
+            raise QuotaReached()
+        db.add(Audit(action="ebay_request", data={}))
+
+
+def tracked_items(seen):
+    with Session() as db:
+        last_checked = (select(func.max(Audit.created_at))
+                        .where(Audit.action == "ebay_refresh",
+                               Audit.data["listing_id"].as_integer() == Listing.id)
+                        .correlate(Listing).scalar_subquery())
+        query = (select(Listing).where(Listing.provider == "ebay",
+                                       Listing.status.in_(["review", "eligible"]),
+                                       ~Listing.external_id.in_(seen))
+                 .order_by(last_checked.asc().nulls_first(), Listing.id).limit(10))
+        return [ListingInput.model_validate(item.data) for item in db.scalars(query)]
+
+
+def record_ebay_scan(status, searches, matches, refreshed):
+    with Session.begin() as db:
+        db.add(Audit(action="ebay_scan", data={"status":status, "searches":searches,
+                                                "matches":matches, "refreshed":refreshed}))

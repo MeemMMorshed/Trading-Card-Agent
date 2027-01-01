@@ -61,7 +61,10 @@ def evaluate(db, listing, evidence=None, manual_identity=None):
     if data.expires_at and data.expires_at <= now():
         result["reason"] = "Listing ended"
         return
-    if geo != "verified" or not data.available or data.asking < prefs.minimum_asking:
+    if not data.available:
+        result["reason"] = "Listing unavailable"
+        return
+    if geo != "verified" or data.asking < prefs.minimum_asking:
         if (geo in {"unknown_location", "uncertain_boundary"}
                 and data.provider in {"serpapi", "notification", "ebay"}
                 and data.available and data.asking >= prefs.minimum_asking):
