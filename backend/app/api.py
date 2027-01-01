@@ -188,7 +188,9 @@ def verify_location(id: int, value: LocationVerification, db=Depends(transact)):
 @app.get("/api/integrations", dependencies=[Depends(auth)])
 def integrations(db=Depends(transact)):
     prefs = settings(db)
+    last = db.scalar(select(Audit).where(Audit.action == "ebay_scan").order_by(Audit.id.desc()).limit(1))
     return {"ebay": {"ready":config.ebay_ready and bool(prefs.ebay_postal_code),
+                     "last_scan": {**last.data, "at":last.created_at} if last else None,
                      "configured":config.ebay_ready, "interval_seconds":prefs.poll_seconds},
             "serpapi": {"ready":config.serpapi_ready,
                         "requests":usage(db,"serpapi_search"),
