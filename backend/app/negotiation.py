@@ -76,6 +76,8 @@ def enforce(db, conversation, price=0):
                         .execution_options(populate_existing=True).with_for_update())
     data = ListingInput.model_validate(listing.data)
     distance, geo = geography(data, prefs)
+    if data.expires_at and data.expires_at <= now():
+        raise ValueError("Listing ended")
     if (listing.provider == "simulation" and not config.simulation):
         raise ValueError("Simulation disabled")
     if prefs.mode == "autonomous" and listing.provider != "simulation":
@@ -111,7 +113,7 @@ def propose(db, conversation):
         return
     state = dict(conversation.state)
     listing = db.get(Listing, conversation.listing_id)
-    if listing.result.get("manual_review") and not config.llm_api_key:
+    if listing.provider == "ebay" or (listing.result.get("manual_review") and not config.llm_api_key):
         previous = state.get("current_offer", 0)
         if not state["history"]:
             decision = Decision(action="offer", offer=round(cap * .82, 2),
@@ -143,6 +145,8 @@ def propose(db, conversation):
                 raise ValueError("Invalid offer")
         message = (f"Hi! Would you consider ${offer:.2f} CAD? Purchase and pickup require my buyer's confirmation."
                    if offer is not None else "Could you share clear front and back photos, including the collector number and condition?")
+        if listing.provider == "ebay":
+            message = f"Suggested Best Offer: ${offer:.2f} CAD"
         state["pending"] = {"id":uuid4().hex,"message":message,"offer":offer,
                             "reason":decision.reason,"listing_revision":listing.revision}
         state["maximum_offer"] = cap
@@ -202,6 +206,8 @@ def check_proposal(db, conversation, pending_id):
 def approve(db, conversation, manual_confirmation=False, pending_id=None):
     listing, pending = check_proposal(db, conversation, pending_id)
     state = dict(conversation.state)
+    if listing.provider == "ebay":
+        raise ValueError("Best Offers require your approval on eBay")
     if manual_confirmation and listing.provider == "simulation":
         raise ValueError("Manual confirmation is for live listings")
     if listing.provider != "simulation" and not manual_confirmation:
@@ -238,6 +244,8 @@ def revise_offer(db, conversation, pending_id, price):
     cap = enforce(db, conversation, price)
     listing = db.get(Listing, conversation.listing_id)
     message = f"Hi! Would you consider ${price:.2f} CAD? Purchase and pickup require my buyer's confirmation."
+    if listing.provider == "ebay":
+        message = f"Suggested Best Offer: ${price:.2f} CAD"
     conversation.state = {**conversation.state, "maximum_offer":cap, "pending":{
         "id":uuid4().hex, "offer":price, "message":message, "listing_revision":listing.revision,
         "reason":"Offer adjusted by the operator and checked against current limits."}}

@@ -10,6 +10,7 @@ from .db import Base, engine, Session, Preferences, Listing, Job, Conversation, 
 from .config import config
 from .schemas import Settings, ListingInput, SellerEvent, Comparable, now
 from .marketplace import listing_id_from_url, usage
+from .ebay import canonical_url
 from .review import ManualReview
 from .db import Audit
 from .pipeline import settings, ingest, process, evaluate
@@ -85,7 +86,7 @@ def listings(db=Depends(transact)):
 
 @app.post("/api/listings", dependencies=[Depends(auth)])
 def import_listing(value: ListingInput, db=Depends(transact)):
-    if value.provider in {"simulation", "serpapi"}:
+    if value.provider in {"simulation", "serpapi", "ebay"}:
         raise ValueError("Provider-managed listing; use the appropriate connector")
     listing = ingest(db,value)
     return {"id":listing.id,"status":listing.status}
@@ -126,6 +127,24 @@ def import_marketplace_alert(alert: MarketplaceAlert, db=Depends(transact)):
     return {"id":listing.id, "status":listing.status}
 
 
+@app.post("/api/listings/ebay", dependencies=[Depends(auth)])
+def import_ebay(alert: MarketplaceAlert, db=Depends(transact)):
+    url = canonical_url(alert.url)
+    external_id = "v1|" + url.rsplit("/", 1)[-1] + "|0"
+    settings(db, lock=True)
+    existing = db.scalar(select(Listing).where(Listing.provider == "ebay", Listing.external_id == external_id))
+    data = alert.model_dump(exclude={"url"})
+    if existing:
+        for field in ("location_label", "description", "images"):
+            if not data[field]:
+                data[field] = existing.data.get(field, data[field])
+        for field in ("published_at", "expires_at", "seller_reference", "available"):
+            if field in existing.data:
+                data[field] = existing.data[field]
+    listing = ingest(db, ListingInput(**data, provider="ebay", external_id=external_id, url=url))
+    return {"id": listing.id, "status": listing.status}
+
+
 @app.post("/api/simulation", dependencies=[Depends(auth)])
 def simulate(db=Depends(transact)):
     if not config.simulation:
@@ -150,7 +169,7 @@ class LocationVerification(BaseModel):
 def verify_location(id: int, value: LocationVerification, db=Depends(transact)):
     settings(db, lock=True)
     listing = row(db, Listing, id)
-    if listing.provider not in {"serpapi", "notification"}:
+    if listing.provider not in {"serpapi", "notification", "ebay"}:
         raise ValueError("Location verification applies to imported alerts and SerpApi listings")
     changes = value.model_dump(exclude_none=True)
     data = ListingInput.model_validate({**listing.data, **changes})
@@ -168,7 +187,10 @@ def verify_location(id: int, value: LocationVerification, db=Depends(transact)):
 
 @app.get("/api/integrations", dependencies=[Depends(auth)])
 def integrations(db=Depends(transact)):
-    return {"serpapi": {"ready":config.serpapi_ready,
+    prefs = settings(db)
+    return {"ebay": {"ready":config.ebay_ready and bool(prefs.ebay_postal_code),
+                     "configured":config.ebay_ready, "interval_seconds":prefs.poll_seconds},
+            "serpapi": {"ready":config.serpapi_ready,
                         "requests":usage(db,"serpapi_search"),
                         "limit":config.serpapi_monthly_limit,
                         "interval_seconds":max(settings(db).poll_seconds,config.serpapi_poll_seconds)},
@@ -242,9 +264,21 @@ def prepare_message(id: int, value: Approval, db=Depends(transact)):
     listing, pending = check_proposal(db, conversation, value.pending_id)
     if listing.provider == "simulation":
         raise ValueError("Only real listings can be opened in Marketplace")
+    if listing.provider == "ebay":
+        return {"amount": pending["offer"], "url": canonical_url(listing.data["url"])}
     item_id = listing_id_from_url(listing.data.get("url"))
     url = f"https://www.facebook.com/marketplace/item/{item_id}/" if item_id else None
     return {"message": pending["message"], "url": url}
+
+
+@app.post("/api/conversations/{id}/ebay-offer-recorded", dependencies=[Depends(auth)])
+def record_ebay_offer(id: int, value: Approval, db=Depends(transact)):
+    conversation = row(db, Conversation, id)
+    listing, pending = check_proposal(db, conversation, value.pending_id)
+    if listing.provider != "ebay" or pending["offer"] is None:
+        raise ValueError("An eBay price proposal is required")
+    record_sent(db, conversation, "ebay_offer_recorded_by_operator")
+    return conversation
 
 
 class OfferEdit(Approval):

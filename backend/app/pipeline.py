@@ -17,7 +17,7 @@ def ingest(db, incoming: ListingInput):
     listing = db.scalar(select(Listing).where(Listing.provider == incoming.provider,
                                                Listing.external_id == incoming.external_id).with_for_update())
     data = incoming.model_dump(mode="json")
-    if listing and incoming.provider in {"serpapi", "notification"}:
+    if listing and incoming.provider in {"serpapi", "notification", "ebay"}:
         # Preserve operator-verified location while the provider's location and seller stay the same.
         if (listing.data.get("location_label") == incoming.location_label
                 and listing.data.get("seller_reference") == incoming.seller_reference):
@@ -58,9 +58,12 @@ def evaluate(db, listing, evidence=None, manual_identity=None):
     result = {"distance": distance, "geography": geo}
     listing.status = "rejected"
     listing.result = result
+    if data.expires_at and data.expires_at <= now():
+        result["reason"] = "Listing ended"
+        return
     if geo != "verified" or not data.available or data.asking < prefs.minimum_asking:
         if (geo in {"unknown_location", "uncertain_boundary"}
-                and data.provider in {"serpapi", "notification"}
+                and data.provider in {"serpapi", "notification", "ebay"}
                 and data.available and data.asking >= prefs.minimum_asking):
             listing.status = "review"
         return

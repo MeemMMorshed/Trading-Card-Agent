@@ -15,6 +15,8 @@ class Config(BaseSettings):
     pokemon_api_key: str = ""
     telegram_token: str = ""
     telegram_chat_id: str = ""
+    ebay_client_id: str = ""
+    ebay_client_secret: str = ""
     serpapi_api_key: str = ""
     serpapi_authorization_reference: str = ""
     serpapi_monthly_limit: int = Field(250, ge=0)
@@ -24,6 +26,10 @@ class Config(BaseSettings):
     reduck_authorization_reference: str = ""
     reduck_device_id: str = ""
     reduck_run_limit: int = Field(100, ge=0)
+
+    @property
+    def ebay_ready(self):
+        return bool(not self.simulation and self.ebay_client_id and self.ebay_client_secret)
 
     @property
     def serpapi_ready(self):

@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Literal
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, field_validator, AwareDatetime
 
 
 def now():
@@ -11,6 +11,7 @@ class Settings(BaseModel):
     latitude: float = Field(43.6532, ge=-90, le=90)
     longitude: float = Field(-79.3832, ge=-180, le=180)
     radius: float = Field(10, gt=0, le=100)
+    ebay_postal_code: str = ""
     minimum_asking: float = Field(100, ge=0)
     maximum_fraction: float = Field(.70, gt=0, le=.70)
     minimum_profit: float = Field(20, ge=0)
@@ -30,6 +31,15 @@ class Settings(BaseModel):
     shipping: float = Field(8, ge=0)
     transportation_per_km: float = Field(.5, ge=0)
     other_expenses: float = Field(0, ge=0)
+
+    @field_validator("ebay_postal_code")
+    @classmethod
+    def canadian_postal_code(cls, value):
+        import re
+        code = value.strip().upper().replace(" ", "")
+        if code and not re.fullmatch(r"[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z]\d[ABCEGHJ-NPRSTV-Z]\d", code):
+            raise ValueError("Enter a Canadian postal code")
+        return code
 
 
 class Card(BaseModel):
@@ -59,7 +69,7 @@ class Identification(BaseModel):
 
 
 class ListingInput(BaseModel):
-    provider: Literal["manual", "notification", "simulation", "serpapi"] = "manual"
+    provider: Literal["manual", "notification", "simulation", "serpapi", "ebay"] = "manual"
     external_id: str = Field(min_length=1, max_length=200)
     title: str
     description: str = ""
@@ -72,6 +82,7 @@ class ListingInput(BaseModel):
     longitude: float | None = Field(None, ge=-180, le=180)
     uncertainty_km: float | None = Field(None, ge=0)
     published_at: datetime | None = None
+    expires_at: AwareDatetime | None = None
     available: bool = True
 
 

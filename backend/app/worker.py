@@ -10,6 +10,9 @@ from .db import Listing
 from .automation import run_simulation
 from .marketplace import SerpApiProvider, reserve_scan
 from .delivery import scan_deliveries
+from .ebay import EbayProvider
+import httpx
+from redis import Redis
 
 logger = logging.getLogger(__name__)
 celery = Celery("cards", broker=config.redis_url, backend=config.redis_url)
@@ -32,6 +35,10 @@ def discover():
             if cache.set("monitor:poll", "1", ex=prefs.poll_seconds, nx=True):
                 for listing in SimulationProvider().discover():
                     ingest(db, listing)
+    if config.ebay_ready and prefs.ebay_postal_code:
+        cache = Redis.from_url(config.redis_url)
+        if cache.set("ebay:poll", "1", ex=prefs.poll_seconds, nx=True):
+            ebay_scan.delay()
     if config.serpapi_ready:
         with Session.begin() as db:
             prefs = settings(db, lock=True)
@@ -93,3 +100,28 @@ def delivery():
 @celery.task(name="cards.simulation")
 def simulation():
     run_simulation()
+
+
+@celery.task(name="cards.ebay", bind=True, max_retries=3)
+def ebay_scan(self):
+    with Session() as db:
+        prefs = settings(db)
+    if not config.ebay_ready or not prefs.ebay_postal_code:
+        return
+    provider = EbayProvider(prefs)
+    for keyword in dict.fromkeys(prefs.keywords):
+        if not keyword.strip():
+            continue
+        try:
+            listings = provider.search(keyword)
+        except httpx.HTTPError as error:
+            status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+            logger.warning("eBay Browse request failed, HTTP status %s", status)
+            if status is None or status == 429 or status >= 500:
+                raise self.retry(countdown=60 * 2**self.request.retries)
+            return
+        with Session.begin() as db:
+            settings(db, lock=True)
+            for listing in listings:
+                ingest(db, listing)
+    scan.delay()
